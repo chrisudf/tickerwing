@@ -1,7 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
 
-import type { Quote, Row } from '@/lib/api';
-import { tick, withQuote, zonePos } from '@/lib/live';
+import type { Quote, Quotes, Row } from '@/lib/api';
+import { QUOTE_STALE_MS, tick, usableQuotes, withQuote, zonePos } from '@/lib/live';
+import { fetchQuotesBatched, QUOTE_BATCH } from '@/lib/queries';
 
 const ZONE = { lo: 185, hi: 205, asof: '2026-10-16', source: 'default' as const };
 
@@ -87,5 +88,61 @@ describe('跳价方向', () => {
     expect(tick(2, 2)).toBe(0);
     expect(tick(null, 2)).toBe(0);
     expect(tick(2, undefined)).toBe(0);
+  });
+});
+
+describe('刷新失败后还用不用上一份报价', () => {
+  const data: Quotes = { quotes: { NVDA: quote, X: null }, source: 'yahoo' };
+  const t0 = 1_000_000;
+
+  test('没失败、或刚失败不久：接着用', () => {
+    expect(usableQuotes(data, t0, false, t0 + 10 * QUOTE_STALE_MS)).toBe(data.quotes);
+    expect(usableQuotes(data, t0, true, t0 + QUOTE_STALE_MS)).toBe(data.quotes);
+  });
+
+  test('失败太久、还在交易时段：退回扫描价', () => {
+    expect(usableQuotes(data, t0, true, t0 + QUOTE_STALE_MS + 1)).toBeUndefined();
+  });
+
+  test('全都休市时价不会变：失败再久也接着用', () => {
+    const closed: Quotes = { quotes: { NVDA: { ...quote, market: 'closed' } }, source: 'yahoo' };
+    expect(usableQuotes(closed, t0, true, t0 + 3_600_000)).toBe(closed.quotes);
+  });
+
+  test('还没取到过', () => {
+    expect(usableQuotes(undefined, 0, true)).toBeUndefined();
+  });
+});
+
+describe('报价分批取', () => {
+  const names = Array.from({ length: QUOTE_BATCH + 5 }, (_, i) => `T${i}`);
+  const reply = (part: string[]): Quotes => ({
+    quotes: Object.fromEntries(part.map((t) => [t, { ...quote, price: Number(t.slice(1)) }])),
+    source: 'yahoo',
+  });
+
+  test('超过上限拆成几次，结果拼回一份', async () => {
+    const asked: number[] = [];
+    const out = await fetchQuotesBatched(names, async (part) => {
+      asked.push(part.length);
+      return reply(part);
+    });
+    expect(asked).toEqual([QUOTE_BATCH, 5]);
+    expect(Object.keys(out.quotes)).toHaveLength(names.length);
+    expect(out.quotes[`T${QUOTE_BATCH + 4}`]?.price).toBe(QUOTE_BATCH + 4);
+  });
+
+  test('某一批失败，那几只是 null；全失败才报错', async () => {
+    const out = await fetchQuotesBatched(names, async (part) => {
+      if (part[0] !== 'T0') throw new Error('boom');
+      return reply(part);
+    });
+    expect(out.quotes.T0?.price).toBe(0);
+    expect(out.quotes[`T${QUOTE_BATCH}`]).toBeNull();
+    await expect(
+      fetchQuotesBatched(names, async () => {
+        throw new Error('down');
+      }),
+    ).rejects.toThrow('down');
   });
 });
