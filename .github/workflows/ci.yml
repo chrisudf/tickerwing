@@ -20,8 +20,11 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # expo-env.d.ts 被 gitignore，本地由 expo start 生成；没有它 tsc 认不出 .css 导入
       - name: Typecheck
-        run: npx tsc --noEmit
+        run: |
+          echo '/// <reference types="expo/types" />' > expo-env.d.ts
+          npx tsc --noEmit
       - name: Lint
         run: npm run lint
       - name: Test
