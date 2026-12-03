@@ -1,12 +1,17 @@
+import * as Haptics from 'expo-haptics';
 import { Stack, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import Animated, { useAnimatedRef, useAnimatedStyle } from 'react-native-reanimated';
+import Sortable, { useItemContext } from 'react-native-sortables';
+import Svg, { Circle, Path, Rect } from 'react-native-svg';
 
 import { TickerIcon } from '@/components/ticker-icon';
-import { Button, Card, Divider, Placeholder, T } from '@/components/ui';
+import { Button, Card, Placeholder, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { cleanTicker } from '@/lib/format';
+import { removeSelected, toggleAll, toggleOne } from '@/lib/selection';
 import { useCompanyLookup, useSaveWatchlist, useWatchlist } from '@/lib/queries';
 
 export default function EditWatchlistScreen() {
@@ -21,8 +26,11 @@ export default function EditWatchlistScreen() {
 function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
   const theme = useTheme();
   const router = useRouter();
+  const scrollRef = useAnimatedRef<Animated.ScrollView>();
   const save = useSaveWatchlist();
   const [list, setList] = useState(initial);
+  // 勾选了要批量移除的票
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [draft, setDraft] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
   const lookup = useCompanyLookup();
@@ -32,6 +40,8 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
 
   const close = () => (router.canGoBack() ? router.back() : router.replace('/'));
   const dirty = list.join(',') !== initial.join(',');
+  const canSave = dirty && list.length > 0 && !save.isPending;
+  const allSelected = list.length > 0 && selected.size === list.length;
 
   const push = (t: string, note: string) => {
     setList((prev) => (prev.includes(t) ? prev : [...prev, t]));
@@ -73,12 +83,10 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
     });
   };
 
-  const move = (i: number, by: -1 | 1) => {
-    const j = i + by;
-    if (j < 0 || j >= list.length) return;
-    const next = [...list];
-    [next[i], next[j]] = [next[j], next[i]];
-    setList(next);
+  const removeChosen = () => {
+    setList(removeSelected(list, selected));
+    setSelected(new Set());
+    setAdded(null);
   };
 
   return (
@@ -88,16 +96,25 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
           headerRight: () => (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="关闭"
-              onPress={close}
+              accessibilityLabel="保存"
+              accessibilityState={{ disabled: !canSave, busy: save.isPending }}
+              onPress={() => save.mutate(list, { onSuccess: close })}
+              disabled={!canSave}
               hitSlop={8}
               style={styles.headerButton}>
-              <T color="accent">关闭</T>
+              {save.isPending ? (
+                <ActivityIndicator color={theme.accent} />
+              ) : (
+                <T variant="bodyBold" color={canSave ? 'accent' : 'textMuted'}>
+                  保存
+                </T>
+              )}
             </Pressable>
           ),
         }}
       />
-      <ScrollView
+      <Animated.ScrollView
+        ref={scrollRef}
         style={{ backgroundColor: theme.background }}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled">
@@ -136,40 +153,84 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
         ) : null}
         {added ? (
           <T variant="small" color="textSecondary">
-            {added}。记得点下面的「保存」。
+            {added}。改完点右上角「保存」。
           </T>
         ) : null}
 
+        {/* 名单上方的操作条：全选 / 已选几只 / 批量移除 */}
+        <View style={styles.toolbar}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={allSelected ? '取消全选' : '全选'}
+            onPress={() => setSelected(toggleAll(list, selected))}
+            disabled={!list.length}
+            hitSlop={8}
+            style={styles.toolbarLeft}>
+            <Check on={allSelected} partial={selected.size > 0 && !allSelected} />
+            <T variant="small" color="textSecondary">
+              {selected.size ? `已选 ${selected.size} / ${list.length}` : `${list.length} 只`}
+            </T>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`移除选中的 ${selected.size} 只`}
+            onPress={removeChosen}
+            disabled={!selected.size}
+            hitSlop={8}
+            style={({ pressed }) => [
+              styles.removeButton,
+              {
+                backgroundColor: selected.size ? `${theme.down}1F` : theme.backgroundElement,
+                opacity: pressed ? 0.7 : 1,
+              },
+            ]}>
+            <T variant="small" color={selected.size ? 'down' : 'textMuted'}>
+              {selected.size ? `移除 ${selected.size} 只` : '移除'}
+            </T>
+          </Pressable>
+        </View>
+
         <Card style={styles.list}>
-          {list.map((t, i) => (
-            <View key={t}>
-              {i > 0 ? <Divider /> : null}
-              <View style={styles.item}>
-                <TickerIcon ticker={t} size={32} />
-                <T variant="bodyBold" style={styles.flex}>
-                  {t}
-                </T>
-                <IconButton label={`${t} 上移`} text="↑" onPress={() => move(i, -1)} disabled={i === 0} />
-                <IconButton
-                  label={`${t} 下移`}
-                  text="↓"
-                  onPress={() => move(i, 1)}
-                  disabled={i === list.length - 1}
+          {list.length ? (
+            <Sortable.Grid
+              columns={1}
+              data={list}
+              keyExtractor={(t) => t}
+              renderItem={({ item, index }) => (
+                <EditRow
+                  ticker={item}
+                  last={index === list.length - 1}
+                  selected={selected.has(item)}
+                  onToggle={() => setSelected(toggleOne(selected, item))}
                 />
-                <IconButton label={`移除 ${t}`} text="移除" danger onPress={() => setList(list.filter((x) => x !== t))} />
-              </View>
-            </View>
-          ))}
-          {!list.length ? <T color="textSecondary">名单不能为空，至少留一只。</T> : null}
+              )}
+              customHandle
+              scrollableRef={scrollRef}
+              overDrag="vertical"
+              dragActivationDelay={0}
+              activeItemScale={1.02}
+              activeItemShadowOpacity={0.16}
+              inactiveItemOpacity={1}
+              onDragStart={() => {
+                if (Platform.OS !== 'web') void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              }}
+              onDragEnd={({ data: next, fromIndex, toIndex }) => {
+                if (fromIndex !== toIndex) setList(next);
+              }}
+            />
+          ) : (
+            <T color="textSecondary" style={styles.empty}>
+              名单不能为空，至少留一只。
+            </T>
+          )}
         </Card>
+        {list.length > 1 ? (
+          <T variant="meta" color="textMuted" style={styles.hint}>
+            点一行勾选 · 按住右边 ≡ 拖动排序
+          </T>
+        ) : null}
 
         {save.error ? <T color="down">{save.error.message}</T> : null}
-        <Button
-          title="保存"
-          onPress={() => save.mutate(list, { onSuccess: close })}
-          disabled={!dirty || !list.length}
-          busy={save.isPending}
-        />
         {custom ? (
           <Button
             title="恢复默认名单"
@@ -178,39 +239,105 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
             disabled={save.isPending}
           />
         ) : null}
-      </ScrollView>
+      </Animated.ScrollView>
     </>
   );
 }
 
-function IconButton({
-  label,
-  text,
-  onPress,
-  disabled,
-  danger,
+/** 名单的一行：左边勾选框（点整行切换），右边拖动手柄。 */
+function EditRow({
+  ticker,
+  last,
+  selected,
+  onToggle,
 }: {
-  label: string;
-  text: string;
-  onPress: () => void;
-  disabled?: boolean;
-  danger?: boolean;
+  ticker: string;
+  last: boolean;
+  selected: boolean;
+  onToggle: () => void;
 }) {
+  const theme = useTheme();
+  const { activationAnimationProgress } = useItemContext();
+  // 被拎起来时变成一张浮起的卡片，分隔线隐去
+  const lifted = useAnimatedStyle(() => ({
+    backgroundColor: activationAnimationProgress.value > 0.01 ? theme.card : 'transparent',
+    borderRadius: activationAnimationProgress.value * Radius.control,
+  }));
+  const rule = useAnimatedStyle(() => ({ opacity: 1 - activationAnimationProgress.value }));
+
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      disabled={disabled}
-      hitSlop={6}
-      style={[styles.iconButton, { opacity: disabled ? 0.3 : 1 }]}>
-      <T color={danger ? 'down' : 'accent'}>{text}</T>
-    </Pressable>
+    <Animated.View style={lifted}>
+      <View style={styles.item}>
+        <Pressable
+          accessibilityRole="checkbox"
+          accessibilityLabel={`选中 ${ticker}`}
+          accessibilityState={{ checked: selected }}
+          onPress={onToggle}
+          style={({ pressed }) => [styles.itemMain, { opacity: pressed ? 0.6 : 1 }]}>
+          <Check on={selected} />
+          <TickerIcon ticker={ticker} size={32} />
+          <T variant="bodyBold" style={styles.flex}>
+            {ticker}
+          </T>
+        </Pressable>
+        <Sortable.Handle>
+          <View
+            accessible
+            accessibilityLabel={`拖动 ${ticker} 排序`}
+            hitSlop={8}
+            style={styles.handle}>
+            <Grip color={theme.textMuted} />
+          </View>
+        </Sortable.Handle>
+      </View>
+      {last ? null : <Animated.View style={[styles.rule, { backgroundColor: theme.border }, rule]} />}
+    </Animated.View>
+  );
+}
+
+/** 圆形勾选框：空心 / 实心带勾 / 部分选中（一道横线）。 */
+function Check({ on, partial }: { on: boolean; partial?: boolean }) {
+  const theme = useTheme();
+  const filled = on || partial;
+  return (
+    <Svg width={22} height={22} viewBox="0 0 22 22">
+      <Circle
+        cx={11}
+        cy={11}
+        r={10}
+        fill={filled ? theme.accent : 'none'}
+        stroke={filled ? theme.accent : theme.textMuted}
+        strokeWidth={1.5}
+      />
+      {on ? (
+        <Path
+          d="M6.5 11.5l3 3 6-6.5"
+          fill="none"
+          stroke={theme.background}
+          strokeWidth={2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : partial ? (
+        <Rect x={6.5} y={10.1} width={9} height={1.8} rx={0.9} fill={theme.background} />
+      ) : null}
+    </Svg>
+  );
+}
+
+/** 拖动手柄：三道横线。 */
+function Grip({ color }: { color: string }) {
+  return (
+    <Svg width={20} height={20} viewBox="0 0 20 20">
+      {[5, 10, 15].map((y) => (
+        <Rect key={y} x={3} y={y - 0.9} width={14} height={1.8} rx={0.9} fill={color} />
+      ))}
+    </Svg>
   );
 }
 
 const styles = StyleSheet.create({
-  headerButton: { paddingHorizontal: Spacing.two },
+  headerButton: { paddingHorizontal: Spacing.two, minWidth: 44, alignItems: 'flex-end' },
   content: {
     padding: Spacing.three,
     paddingBottom: Spacing.six,
@@ -229,8 +356,27 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.three,
     fontSize: 16,
   },
+  toolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: Spacing.three,
+    marginBottom: -Spacing.two,
+  },
+  toolbarLeft: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 36 },
+  removeButton: {
+    minHeight: 32,
+    paddingHorizontal: Spacing.three,
+    borderRadius: Radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   list: { gap: 0, paddingVertical: Spacing.one },
-  item: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 52 },
+  item: { flexDirection: 'row', alignItems: 'center', minHeight: 56 },
+  itemMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56 },
+  handle: { width: 44, height: 44, alignItems: 'flex-end', justifyContent: 'center' },
+  rule: { height: StyleSheet.hairlineWidth, marginLeft: 34 },
   flex: { flex: 1 },
-  iconButton: { minWidth: 36, minHeight: 36, alignItems: 'center', justifyContent: 'center' },
+  empty: { paddingVertical: Spacing.two },
+  hint: { textAlign: 'center', marginTop: -Spacing.two },
 });
