@@ -17,6 +17,7 @@ import {
   type Notify,
   type NotifyChanges,
   type Offering,
+  type Quote,
   type Quotes,
   type Segments,
   type Session,
@@ -65,15 +66,42 @@ export function quotesKey(serverUrl: string, tickers: string) {
   return [serverUrl, QUOTES_KEY, tickers] as const;
 }
 
+/** 服务器 /quotes 一次最多问这么多只（名单最多 100 只，所以要分批）。 */
+export const QUOTE_BATCH = 60;
+
+/**
+ * 按 QUOTE_BATCH 分批取报价再拼起来。某一批没取到，那几只记成 null（页面上退回扫描价）；
+ * 全都没取到才算这次失败。
+ */
+export async function fetchQuotesBatched(
+  tickers: string[],
+  get: (part: string[]) => Promise<Quotes>,
+): Promise<Quotes> {
+  const parts: string[][] = [];
+  for (let i = 0; i < tickers.length; i += QUOTE_BATCH) parts.push(tickers.slice(i, i + QUOTE_BATCH));
+  const results = await Promise.allSettled(parts.map(get));
+  const ok = results.find((r): r is PromiseFulfilledResult<Quotes> => r.status === 'fulfilled');
+  if (!ok) throw (results[0] as PromiseRejectedResult).reason;
+  const quotes: Record<string, Quote | null> = {};
+  results.forEach((r, i) => {
+    for (const t of parts[i]) quotes[t] = r.status === 'fulfilled' ? (r.value.quotes[t] ?? null) : null;
+  });
+  return { quotes, source: ok.value.source };
+}
+
 /** 自选页的实时报价（轮询）。active = 页面在前台、而且推送没连上；app 切到后台时 react-query 自己会停。 */
 export function useQuotes(tickers: string[], active: boolean) {
   const s = useAuthed();
   const list = tickers.join(',');
   return useQuery({
     queryKey: keys.quotes(s, list),
-    queryFn: () => request<Quotes>(s, `/quotes?tickers=${encodeURIComponent(list)}`),
+    queryFn: () =>
+      fetchQuotesBatched(tickers, (part) =>
+        request<Quotes>(s, `/quotes?tickers=${encodeURIComponent(part.join(','))}`),
+      ),
     enabled: active && tickers.length > 0,
-    staleTime: QUOTE_POLL_MS - 2_000,
+    // 0：切回这一页、app 回到前台都立刻刷一次；平时靠 refetchInterval
+    staleTime: 0,
     gcTime: 10 * 60_000,
     placeholderData: (prev) => prev,          // 名单改了，新的一份回来之前先显示旧的
     refetchInterval: (q) =>

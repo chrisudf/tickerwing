@@ -2,7 +2,7 @@
  * 把实时报价叠到自选页的一行上：现价、涨跌幅换成实时的，价值区的位置按实时价重算。
  * 状态标签、PE、财报日还是扫描里的，不跟着变。
  */
-import type { ExtQuote, Quote, Row, Zone, ZonePos } from '@/lib/api';
+import type { ExtQuote, Quote, Quotes, Row, Zone, ZonePos } from '@/lib/api';
 
 export type LiveRow = Row & {
   /** 盘前 / 盘后最新成交，没有就是 null */
@@ -47,4 +47,24 @@ export function withQuote(row: Row, quote: Quote | null | undefined): LiveRow {
 export function tick(prev: number | null | undefined, next: number | null | undefined): -1 | 0 | 1 {
   if (prev == null || next == null || prev === next) return 0;
   return next > prev ? 1 : -1;
+}
+
+/** 刷新失败后，上一份报价最多再用这么久（大约两轮轮询）；再久就退回扫描里的价。 */
+export const QUOTE_STALE_MS = 35_000;
+
+/**
+ * 这一刻该拿哪份报价叠到行上；undefined = 用扫描里的价。
+ * 刷新失败时 react-query 还留着上一份：刚失败不久、或者全都休市（价不会变）就接着用，
+ * 否则不再把它当实时价。
+ */
+export function usableQuotes(
+  data: Quotes | undefined,
+  updatedAt: number,
+  failed: boolean,
+  now: number = Date.now(),
+): Record<string, Quote | null> | undefined {
+  if (!data) return undefined;
+  if (!failed || now - updatedAt <= QUOTE_STALE_MS) return data.quotes;
+  const moving = Object.values(data.quotes).some((q) => q && q.market !== 'closed');
+  return moving ? undefined : data.quotes;
 }

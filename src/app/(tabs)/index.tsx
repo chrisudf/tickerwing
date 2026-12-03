@@ -27,7 +27,7 @@ import {
   shortDate,
   signedPct,
 } from '@/lib/format';
-import { tick, withQuote, type LiveRow } from '@/lib/live';
+import { tick, usableQuotes, withQuote, type LiveRow } from '@/lib/live';
 import { useQuotes, useReorderWatchlist, useWatchlist } from '@/lib/queries';
 import { useQuoteStream, type StreamState } from '@/lib/stream';
 
@@ -43,6 +43,8 @@ export default function WatchlistScreen() {
   const tickers = data?.rows.map((r) => r.ticker) ?? [];
   const stream = useQuoteStream(tickers, focused);
   const quotes = useQuotes(tickers, focused && !stream.connected);
+  const failed = !!quotes.error && !stream.connected;
+  const shown = usableQuotes(quotes.data, quotes.dataUpdatedAt, failed);
 
   if (isPending) return <Placeholder loading />;
   if (!data)
@@ -65,7 +67,7 @@ export default function WatchlistScreen() {
         <Header
           scan={data.scan}
           stale={!!error}
-          live={liveLine(quotes.data?.quotes, quotes.dataUpdatedAt, !!quotes.error && !stream.connected, stream)}
+          live={liveLine(shown, !!quotes.data, quotes.dataUpdatedAt, failed, stream)}
         />
         {reorder.error ? (
           <T variant="small" color="down">
@@ -78,7 +80,7 @@ export default function WatchlistScreen() {
           <>
             <Sortable.Grid
               columns={1}
-              data={data.rows.map((r) => withQuote(r, quotes.data?.quotes[r.ticker]))}
+              data={data.rows.map((r) => withQuote(r, shown?.[r.ticker]))}
               keyExtractor={(r) => r.ticker}
               renderItem={({ item }) => <WatchRow row={item} />}
               scrollableRef={scrollRef}
@@ -107,15 +109,20 @@ export default function WatchlistScreen() {
 
 const SESSION_LABEL = { pre: '盘前', regular: '盘中', post: '盘后', closed: '休市' } as const;
 
-/** 标题下面那行实时报价的说明：哪一段、几点更新的。没取到过就不显示。 */
+/**
+ * 标题下面那行实时报价的说明：哪一段、几点更新的。
+ * shown = 正在用的那份（usableQuotes）；fetched = 已经有回来过的一份（哪怕全是 null）。
+ * 还没取过就不显示；取过但一只也没有、或者太久没更新，说明在用扫描价。
+ */
 function liveLine(
-  quotes: Record<string, Quote | null> | undefined,
+  shown: Record<string, Quote | null> | undefined,
+  fetched: boolean,
   updatedAt: number,
   failed: boolean,
   stream: StreamState,
 ): string | null {
-  const any = Object.values(quotes ?? {}).find((q): q is Quote => !!q);
-  if (!any || !updatedAt) return failed ? '实时报价取不到，显示扫描里的价' : null;
+  const any = Object.values(shown ?? {}).find((q): q is Quote => !!q);
+  if (!any || !updatedAt) return failed || fetched ? '实时报价取不到，显示扫描里的价' : null;
   const t = new Date(updatedAt).toLocaleTimeString('zh-CN', { hour12: false });
   // 推送连着而且服务器的上游也通：逐笔；否则是 15 秒一次（轮询，或服务器在按 15 秒校价）
   const how = stream.connected && stream.live ? '实时推送' : '实时 · 15 秒';
