@@ -1,10 +1,13 @@
 name: Android APK
 
-# 合并到 main 自动打一个 release APK；Actions 页面 "Run workflow" 可手动打任意分支。
+# 合并到 main 不打包。要出包时：
+#   - 推一个 build-* tag（如 build-20261204-1）→ 打 APK 并建 GitHub Release（预发布，APK 附在里面，长期保留）
+#   - Actions 页面 "Run workflow" → 手动打任意分支，APK 作为 artifact 保留 14 天
 # 改了本文件 / app.json / 依赖的 PR 也会打一次，确认合并后不会打坏。
+# 稳定后再加 v* 正式版本 tag（用 tag 设 versionName）。
 on:
   push:
-    branches: [main]
+    tags: ['build-*']
   workflow_dispatch:
   pull_request:
     paths:
@@ -16,6 +19,9 @@ on:
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: write  # 建 Release 用
 
 jobs:
   apk:
@@ -57,14 +63,24 @@ jobs:
       - name: Rename APK
         id: apk
         run: |
-          ver=$(node -p "require('./app.json').expo.version")
-          name="tickerwing-${ver}-${{ github.run_number }}-${GITHUB_SHA::7}.apk"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            name="tickerwing-${GITHUB_REF_NAME}.apk"
+          else
+            name="tickerwing-${{ github.run_number }}-${GITHUB_SHA::7}.apk"
+          fi
           mv android/app/build/outputs/apk/release/app-release.apk "$name"
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
+      - name: GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "${{ steps.apk.outputs.name }}" --prerelease --generate-notes --title "$GITHUB_REF_NAME"
+
       - uses: actions/upload-artifact@v4
+        if: github.ref_type != 'tag'
         with:
           name: ${{ steps.apk.outputs.name }}
           path: ${{ steps.apk.outputs.name }}
-          retention-days: 30
+          retention-days: 14
           if-no-files-found: error
