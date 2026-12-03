@@ -1,0 +1,96 @@
+import { describe, expect, test } from '@jest/globals';
+
+import { tileColor, tileLetters } from '@/components/ticker-icon';
+import { zoneBarPosition } from '@/components/zone-bar';
+import { safeTarget } from '@/lib/push';
+import { parseSession } from '@/lib/session';
+
+describe('价值区横条上的圆点', () => {
+  const zone = { lo: 100, hi: 120 }; // 横条从 80 画到 140，中间三分之一是区间
+
+  test('区间在中间三分之一', () => {
+    expect(zoneBarPosition(zone, 100)).toEqual({ at: 1 / 3, tone: 'inside' });
+    expect(zoneBarPosition(zone, 120).at).toBeCloseTo(2 / 3);
+    expect(zoneBarPosition(zone, 110)).toEqual({ at: 0.5, tone: 'inside' });
+  });
+
+  test('下沿以下是红的，上沿以上是灰的；两头的边界算区内', () => {
+    expect(zoneBarPosition(zone, 99.99).tone).toBe('below');
+    expect(zoneBarPosition(zone, 100).tone).toBe('inside');
+    expect(zoneBarPosition(zone, 120).tone).toBe('inside');
+    expect(zoneBarPosition(zone, 120.01).tone).toBe('above');
+  });
+
+  test('离得再远也贴在边上，不跑出横条', () => {
+    expect(zoneBarPosition(zone, 10)).toEqual({ at: 0, tone: 'below' });
+    expect(zoneBarPosition(zone, 500)).toEqual({ at: 1, tone: 'above' });
+    expect(zoneBarPosition(zone, 80).at).toBe(0);
+    expect(zoneBarPosition(zone, 140).at).toBe(1);
+  });
+
+  test('没有现价就没有圆点', () => {
+    expect(zoneBarPosition(zone, null)).toEqual({ at: null, tone: 'none' });
+  });
+});
+
+describe('没有图标时的字母方块', () => {
+  test('只留字母，最多四个', () => {
+    expect(tileLetters('QQQ')).toBe('QQQ');
+    expect(tileLetters('BRK-B')).toBe('BRKB');
+    expect(tileLetters('GOOGL')).toBe('GOOG');
+    expect(tileLetters('BF.B')).toBe('BFB');
+    expect(tileLetters('-')).toBe('?');
+  });
+
+  test('同一只票永远同一个颜色，不同的票会分到不同颜色', () => {
+    expect(tileColor('NVDA')).toBe(tileColor('NVDA'));
+    expect(tileColor('NVDA')).toMatch(/^#[0-9A-F]{6}$/);
+    const tickers = ['QQQ', 'NVDA', 'RKLB', 'GOOG', 'GLD', 'MSFT', 'SOFI', 'HOOD', 'COHR', 'TSM', 'ASML', 'TSLA'];
+    expect(new Set(tickers.map(tileColor)).size).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe('点通知跳到哪', () => {
+  test('只认服务器会发的两种地址', () => {
+    expect(safeTarget('/feed')).toBe('/feed');
+    expect(safeTarget('/ticker/NVDA')).toEqual({ pathname: '/ticker/[symbol]', params: { symbol: 'NVDA' } });
+    expect(safeTarget('/ticker/BRK-B')).toEqual({ pathname: '/ticker/[symbol]', params: { symbol: 'BRK-B' } });
+  });
+
+  test('别的一律不跳：外部链接、别的页面、带参数的、格式不对的代码', () => {
+    for (const url of [
+      'https://evil.example/',
+      '//evil.example',
+      '/settings',
+      '/edit-watchlist',
+      '/ticker/NVDA?x=1',
+      '/ticker/NVDA/../../settings',
+      '/ticker/nvda',
+      '/ticker/' + 'A'.repeat(11),
+      '/ticker/',
+      '/feed/',
+      '',
+      null,
+      undefined,
+      42,
+      { url: '/feed' },
+    ]) {
+      expect(safeTarget(url)).toBeNull();
+    }
+  });
+});
+
+describe('本机存的登录信息', () => {
+  test('完整的才算', () => {
+    expect(parseSession('{"serverUrl":"https://a.test","token":"t"}')).toEqual({
+      serverUrl: 'https://a.test',
+      token: 't',
+    });
+  });
+
+  test('坏了、缺字段、类型不对都当没登录', () => {
+    for (const raw of [null, '', 'not json', '{}', '{"serverUrl":"https://a.test"}', '{"serverUrl":1,"token":"t"}', 'null', '[]']) {
+      expect(parseSession(raw)).toBeNull();
+    }
+  });
+});

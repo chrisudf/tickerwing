@@ -1,0 +1,214 @@
+diff --git a/README.md b/README.md
+index 4edf462..d45d192 100644
+--- a/README.md
++++ b/README.md
+@@ -1403,8 +1403,10 @@ LEAP 段除了聚合数还给**逐笔明细**: 标的 / 入手日期 / 到期日
+ `SCAN_EXTRA_TICKERS_URL` 和 `SCAN_EXTRA_TICKERS_KEY`（见 `deploy/.env.example`）之后，每次扫描
+ 会先去取这份名单，给这些票各算一份最轻的结果：
+ 
+-- 只有价格、状态、财报日、成交量分布。不拉期权链、不出票、不查内部人 / 8-K / 空头面，没有价值区
++- 只有价格、状态、财报日、成交量分布。不拉期权链、不出票、不查空头面，没有价值区
+   （app 里每个用户自己填）。
++- 名单最前面的 40 只（接口按「加的人多」排序）另外查近 7 天的申报和内部人买入，形状和主名单一样，
++  排在主名单之后跑；ETF 这两项是空的。`--no-insider` / `--no-8k` 对它们同样生效。
+ - **不进报告和邮件**，也不进流水账。只写进 `latest-*.json` 的 `extra_results`，和 `results` 分开。
+ - 状态和主名单的票存在同一个 `state.json` 里（只有定时尾盘扫描写，规则相同）。
+ - 名单取不到就用上一次的（`data/extra_tickers.json`）；整段出什么错都不影响主扫描。
+diff --git a/extras.py b/extras.py
+index 6594539..8118c69 100644
+--- a/extras.py
++++ b/extras.py
+@@ -5,8 +5,10 @@
+   - 名单从 sec-filing-downloader 的手机接口取（SCAN_EXTRA_TICKERS_URL，带
+     SCAN_EXTRA_TICKERS_KEY）。没配 = 整个模块不启用。取不到就用上一次取到的那份
+     （data/extra_tickers.json），再没有就是空名单
+-  - 只算价格和状态：不拉期权链、不出票、不查内部人 / 8-K / 空头面，没有价值区
++  - 只算价格和状态：不拉期权链、不出票、不查空头面，没有价值区
+     （app 里每个用户自己填，状态标签由手机接口按各人的区间重贴）
++  - 名单最前面的 SEC_MAX 只（接口按「加的人多」排好了序）另外查申报和内部人买入，
++    挂在结果上的形状和主名单一样（attach_sec）。排在后面的没有这两项
+   - 结果不进 Markdown 报告和邮件，只写进 latest-*.json 的 extra_results（和 results 分开，
+     读 results 的老代码看不到它们）
+   - 状态和主名单的票存在同一个 state.json 里，右侧确认 / 持仓这类跨天的状态才接得上
+@@ -25,6 +27,8 @@ from pathlib import Path
+ 
+ CACHE = Path(__file__).resolve().parent / "data" / "extra_tickers.json"
+ MAX_EXTRA = 200                 # 再多就该换有授权的行情源了，不是加大这个数
++SEC_MAX = 40                    # 查申报和内部人的只数：每只票第一次要翻一年的 Form 4，请求数不小
++NOT_A_COMPANY = "代码表里没有"   # insider / filings8k 对 ETF、写错的代码给的错误里都有这几个字
+ TIMEOUT_S = 8
+ _TICKER_RE = re.compile(r"^[A-Z][A-Z.\-]{0,9}$")
+ 
+@@ -113,6 +117,49 @@ def scan(symbols, *, batch_history, analyze_ticker, next_earnings, make_ticker,
+         return list(pool.map(one, symbols))
+ 
+ 
++def attach_sec(results: list[dict], today, *, data_dir, client, insider_run=None, k8_run=None,
++               limit: int = SEC_MAX) -> dict:
++    """给名单最前面的 limit 只票挂上 r["insider"] 和 r["8k"]，形状和主名单的一样
++    （手机接口同一段代码读）。-> {"enabled", "symbols", "requests"}。
++
++    两个模块的 run 由 scanner 传进来（传 None = 这一项不查，对应 --no-insider / --no-8k）。
++    它们各自有单次运行的请求上限和落盘的缓存，和主名单共用同一个 client，所以同一家公司的
++    申报列表不会拉两遍。这里只读「已报过」、不写：额外的票不进报告，没有「新申报」这回事。
++
++    ETF 和写错的代码在 SEC 的公司表里查不到，两个模块会给一条 error；那不是取数失败，
++    这里改成 None（和主名单里 ETF 的处理一样），手机上才不会显示「这次没取到」。"""
++    if client is None:
++        return {"enabled": False, "symbols": 0, "requests": 0}
++    todo = [r for r in results if r.get("tech") is not None][:limit]
++    symbols = [r["symbol"] for r in todo]
++    if not symbols or (insider_run is None and k8_run is None):
++        return {"enabled": True, "symbols": 0, "requests": 0}
++    before = client.requests
++
++    def run(fn, label, **kw):
++        if fn is None:
++            return {}
++        try:
++            return fn(symbols, today, data_dir=data_dir, client=client, **kw).get("by_symbol") or {}
++        except Exception as e:  # noqa: BLE001 — 附加信息，自己出错只影响自己
++            return {s: {"error": f"{label}模块异常: {type(e).__name__}: {e}"} for s in symbols}
++
++    def clean(info):
++        if isinstance(info, dict) and NOT_A_COMPANY in (info.get("error") or ""):
++            return None
++        return info
++
++    ins = run(insider_run, "内部人")
++    prices = {r["symbol"]: r["tech"]["close"] for r in todo if r["tech"].get("close")}
++    k8 = run(k8_run, "8-K", prices=prices)
++    for r in todo:
++        if insider_run is not None:
++            r["insider"] = clean(ins.get(r["symbol"]))
++        if k8_run is not None:
++            r["8k"] = clean(k8.get(r["symbol"]))
++    return {"enabled": True, "symbols": len(symbols), "requests": client.requests - before}
++
++
+ def persist(results: list[dict], state: dict, next_persisted_state, d: str) -> None:
+     """尾盘定时扫描时把状态写进 state（和主名单同一套规则：出错的、没有行情的、
+     行情过期的不写）。调用方负责 save_state。"""
+diff --git a/scanner.py b/scanner.py
+index 6e13129..049dbfd 100644
+--- a/scanner.py
++++ b/scanner.py
+@@ -5477,6 +5477,19 @@ def main() -> int:
+               + ("" if k8_meta.get("enabled")
+                  else f" (未启用: {k8_meta.get('reason')})"))
+ 
++    # 手机用户额外加的票: 看的人最多的那些也查申报和内部人, 排在主名单之后 (主名单先用 SEC 额度)
++    if extra_results:
++        try:
++            x_meta = extras.attach_sec(
++                extra_results, now_et.date(), data_dir=DATA, client=client,
++                insider_run=None if args.no_insider else insider.run,
++                k8_run=None if args.no_8k else filings8k.run)
++            if x_meta.get("symbols"):
++                print(f"  extras: {x_meta['symbols']} 只查了申报和内部人, "
++                      f"{x_meta['requests']} SEC 请求")
++        except Exception as e:  # noqa: BLE001 — 附加功能, 出什么错都不能影响主扫描
++            print(f"  extras 的申报 / 内部人失败 ({e!r}) — 跳过", file=sys.stderr)
++
+     # 为什么在动: 要在 8-K 之后 (复用近两天的申报), 只对触发的票发请求
+     why_lines = None
+     if not getattr(args, "no_why", False):   # 测试里手搓的 Namespace 没这个键
+diff --git a/test_signals.py b/test_signals.py
+index 37b2889..8b10273 100644
+--- a/test_signals.py
++++ b/test_signals.py
+@@ -11287,7 +11287,93 @@ class ExtraTickersTests(unittest.TestCase):
+                      "close_subject_summary(\n                results",
+                      "report_alert_reasons(results"):
+             self.assertIn(call, src)
+-        self.assertEqual(src.count("extra_results"), 8)
++        self.assertIn("extras.attach_sec(", src)
++        self.assertEqual(src.count("extra_results"), 10)
++
++    # ---- 申报和内部人
++    class _Client:
++        def __init__(self):
++            self.requests = 0
++
++    def _extra(self, sym, close=10.0):
++        return {"symbol": sym, "state": "UPTREND", "extra": True, "error": None,
++                "tech": None if close is None else {"close": close}}
++
++    def test_attach_sec_gives_extras_the_same_shape_as_the_main_list(self):
++        client = self._Client()
++        calls = {}
++
++        def insider_run(symbols, today, *, data_dir, client):
++            calls["insider"] = (list(symbols), today, data_dir)
++            client.requests += 3
++            return {"by_symbol": {"PLTR": {"summary": {"n": 2}, "buys": []},
++                                  "SPY": {"error": "SEC 代码表里没有这个代码"}}}
++
++        def k8_run(symbols, today, *, data_dir, client, prices):
++            calls["8k"] = (list(symbols), prices)
++            client.requests += 2
++            return {"by_symbol": {"PLTR": {"events": [{"tier": "important"}]},
++                                  "SPY": {"error": "SEC 代码表里没有这个代码"},
++                                  "SHOP": {"error": "取数失败: TimeoutError"}}}
++
++        results = [self._extra("PLTR", 150.0), self._extra("SPY", 600.0), self._extra("SHOP", 90.0),
++                   self._extra("DEAD", None)]
++        meta = ex.attach_sec(results, date(2026, 12, 3), data_dir=Path("/x"), client=client,
++                             insider_run=insider_run, k8_run=k8_run)
++        self.assertEqual(meta, {"enabled": True, "symbols": 3, "requests": 5})
++        # 没有行情的票不查；现价传给 8-K 模块（增发占股本要用）
++        self.assertEqual(calls["insider"][0], ["PLTR", "SPY", "SHOP"])
++        self.assertEqual(calls["8k"], (["PLTR", "SPY", "SHOP"],
++                                       {"PLTR": 150.0, "SPY": 600.0, "SHOP": 90.0}))
++        by = {r["symbol"]: r for r in results}
++        self.assertEqual(by["PLTR"]["insider"]["summary"], {"n": 2})
++        self.assertEqual(by["PLTR"]["8k"]["events"], [{"tier": "important"}])
++        # ETF 在公司表里查不到 —— 不是取数失败，两项都是 None
++        self.assertIsNone(by["SPY"]["insider"])
++        self.assertIsNone(by["SPY"]["8k"])
++        # 真的取数失败要留着，手机上会显示「这次没取到」
++        self.assertEqual(by["SHOP"]["8k"], {"error": "取数失败: TimeoutError"})
++        self.assertIsNone(by["SHOP"]["insider"])               # 这个模块对它没给结果
++        self.assertNotIn("8k", by["DEAD"])
++        self.assertNotIn("insider", by["DEAD"])
++
++    def test_attach_sec_only_covers_the_front_of_the_list(self):
++        client = self._Client()
++        asked = []
++
++        def insider_run(symbols, today, *, data_dir, client):
++            asked.extend(symbols)
++            return {"by_symbol": {}}
++
++        results = [self._extra(f"T{i}") for i in range(6)]
++        meta = ex.attach_sec(results, date(2026, 12, 3), data_dir=Path("/x"), client=client,
++                             insider_run=insider_run, limit=2)
++        self.assertEqual(asked, ["T0", "T1"])
++        self.assertEqual(meta["symbols"], 2)
++        self.assertNotIn("insider", results[2])                # 排在后面的没有这一项
++        self.assertNotIn("8k", results[0])                     # 没传 k8_run（--no-8k）就不碰这一项
++        self.assertEqual(ex.SEC_MAX, 40)
++
++    def test_attach_sec_degrades_instead_of_raising(self):
++        results = [self._extra("PLTR")]
++        # 没配 SEC_EMAIL：整段不启用
++        self.assertEqual(ex.attach_sec(results, date(2026, 12, 3), data_dir=Path("/x"), client=None,
++                                       insider_run=lambda *a, **k: 1 / 0),
++                         {"enabled": False, "symbols": 0, "requests": 0})
++        self.assertNotIn("insider", results[0])
++
++        def broken(symbols, today, **kw):
++            raise RuntimeError("坏了")
++        meta = ex.attach_sec(results, date(2026, 12, 3), data_dir=Path("/x"), client=self._Client(),
++                             insider_run=broken, k8_run=broken)
++        self.assertTrue(meta["enabled"])
++        self.assertIn("内部人模块异常: RuntimeError", results[0]["insider"]["error"])
++        self.assertIn("8-K模块异常: RuntimeError", results[0]["8k"]["error"])
++        # 两项都关了、或者名单是空的：什么都不做
++        self.assertEqual(ex.attach_sec(results, date(2026, 12, 3), data_dir=Path("/x"),
++                                       client=self._Client())["symbols"], 0)
++        self.assertEqual(ex.attach_sec([], date(2026, 12, 3), data_dir=Path("/x"),
++                                       client=self._Client(), insider_run=broken)["symbols"], 0)
+ 
+ 
+ if __name__ == "__main__":

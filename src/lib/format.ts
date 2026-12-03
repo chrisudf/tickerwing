@@ -1,0 +1,132 @@
+import type { ScanMeta, StateCode } from '@/lib/api';
+import type { ThemeColor } from '@/constants/theme';
+
+const DASH = '—';
+
+export function price(v: number | null | undefined): string {
+  if (v == null) return DASH;
+  return v >= 1000 ? v.toFixed(0) : v.toFixed(2);
+}
+
+export function signedPct(v: number | null | undefined, digits = 1): string {
+  if (v == null) return DASH;
+  return `${v > 0 ? '+' : ''}${v.toFixed(digits)}%`;
+}
+
+export function pe(v: number | null | undefined): string {
+  return v == null ? DASH : `${v.toFixed(1)}x`;
+}
+
+/** 分位：和网页端 watchlist 页同一种写法（P35）。 */
+export function pctRank(v: number | null | undefined): string {
+  return v == null ? DASH : `P${Math.round(v)}`;
+}
+
+export function zoneRange(z: { lo: number; hi: number }): string {
+  const f = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/\.?0+$/, ''));
+  return `${f(z.lo)}–${f(z.hi)}`;
+}
+
+/** '2026-12-11' -> '12-11' */
+export function shortDate(iso: string | null | undefined): string {
+  return iso && iso.length >= 10 ? iso.slice(5, 10) : DASH;
+}
+
+export function changeColor(v: number | null | undefined): ThemeColor {
+  if (v == null || v === 0) return 'textSecondary';
+  return v > 0 ? 'up' : 'down';
+}
+
+export function stateColor(state: StateCode | null): ThemeColor {
+  switch (state) {
+    case 'LEFT_ZONE':
+    case 'NEAR_ZONE':
+      return 'warn';
+    case 'CONFIRMED':
+    case 'TREND':
+      return 'up';
+    case 'PULLBACK':
+      return 'down';
+    default:
+      return 'textSecondary';
+  }
+}
+
+/** '尾盘扫描 11-30 16:00 ET'；数据时间直接取字符串里的美东时间，不做时区换算。 */
+export function scanLine(scan: ScanMeta | null | undefined): string {
+  if (!scan?.generated_et) return '还没有扫描结果';
+  const mode = scan.mode === 'close' ? '尾盘扫描' : scan.mode === 'open' ? '开盘扫描' : '扫描';
+  const t = scan.generated_et;
+  return `${mode} ${t.slice(5, 10)} ${t.slice(11, 16)} ET${scan.manual ? ' · 手动' : ''}`;
+}
+
+/** 输入框里的代码：大写、去空格。合法性由服务器判定。 */
+export function cleanTicker(raw: string): string {
+  return raw.trim().toUpperCase();
+}
+
+// SEC 的公司表里很多名字是全大写（NVIDIA CORP、MICROSOFT CORP），列表里一排大写很吵。
+// 全大写的改成首字母大写；这些词保持原样。
+const KEEP_UPPER = new Set([
+  'ASML', 'IBM', 'AMD', 'SPDR', 'ETF', 'NV', 'SE', 'AG', 'SA', 'LP', 'LLC', 'USA', 'US', 'II', 'III',
+  'IV', 'ADR', 'REIT', 'HP', 'GE', 'UPS', 'CVS', 'ADP', 'AIG', 'KLA', 'NXP', 'RTX', 'TJX', 'BP',
+  'HSBC', 'UBS', 'SAP', 'TSMC', 'NVIDIA', 'QQQ', 'AT&T',
+]);
+
+export function prettyName(name: string | null | undefined): string | null {
+  if (!name) return null;
+  // 结尾的注册地 / 状态标记：「/NEW」「/DE/」
+  const base = name.replace(/\s*\/[A-Za-z]{2,4}\/?\s*$/, '').trim();
+  if (!base || base !== base.toUpperCase()) return base || null;
+  return base
+    .split(/\s+/)
+    .map((w) => {
+      // 带数字的词（3M）和单列出来的缩写不动
+      if (/\d/.test(w) || KEEP_UPPER.has(w.replace(/[.,]/g, ''))) return w;
+      if (w === 'PLC') return 'plc';
+      return (
+        w
+          .toLowerCase()
+          .replace(/(^|[-&.])([a-z])/g, (_m, pre: string, ch: string) => pre + ch.toUpperCase())
+          // 撇号后面还有不止一个字母才大写：O'Reilly 要，McDonald's 的 s 不要
+          .replace(/'([a-z])(?=[a-z])/g, (_m, ch: string) => `'${ch.toUpperCase()}`)
+      );
+    })
+    .join(' ');
+}
+
+/**
+ * PE 表里的财年标签：'FY2027(至2027-01)' -> { short: 'FY2027', ends: '2027-01' }。
+ * 财年不按自然年走的公司才带括号；没有括号的原样当短名。
+ */
+export function fiscalLabel(label: string | null | undefined): { short: string; ends: string | null } | null {
+  if (!label) return null;
+  const m = /^(.*?)\s*[（(]至\s*([0-9]{4}-[0-9]{2})[）)]\s*$/.exec(label);
+  return m ? { short: m[1], ends: m[2] } : { short: label, ends: null };
+}
+
+/** 'YYYY-MM-DD' 之间差几天（b − a）。有一个不是日期就回 null。 */
+export function daysBetween(a: string | null | undefined, b: string | null | undefined): number | null {
+  const parse = (v: string | null | undefined) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v ?? '');
+    return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : null;
+  };
+  const x = parse(a);
+  const y = parse(b);
+  return x == null || y == null ? null : Math.round((y - x) / 86_400_000);
+}
+
+/** 'HH:MM' -> 今天这个时刻的 Date（系统时间选择器要的是 Date）。写得不对回 null。 */
+export function timeToDate(value: string | null | undefined): Date | null {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value ?? '');
+  if (!m) return null;
+  const d = new Date();
+  d.setHours(+m[1], +m[2], 0, 0);
+  return d;
+}
+
+/** Date -> 'HH:MM'（按这台设备的本地时间，补零）。 */
+export function dateToTime(date: Date): string {
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${two(date.getHours())}:${two(date.getMinutes())}`;
+}

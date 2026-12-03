@@ -1,0 +1,393 @@
+diff --git a/README.md b/README.md
+index e439660..4edf462 100644
+--- a/README.md
++++ b/README.md
+@@ -1396,3 +1396,18 @@ LEAP 段除了聚合数还给**逐笔明细**: 标的 / 入手日期 / 到期日
+   <2.0 的样本只有三组, BTC 上涨中的比值新低先例也只有两组 —— 桶文案是经验值, 这一轮
+   走完后要重跑 `research/btcratio_backtest.py` 校准。
+ - 建议只做建议, 不碰下单。合约价是 mid 估算, 下单前实查盘口。
++
++## 手机 app 用户额外加的票（`extras.py`）
++
++手机 app（sec-filing-downloader 的 `/api/m/*`）的用户可以加 `watchlist.toml` 以外的票。配了
++`SCAN_EXTRA_TICKERS_URL` 和 `SCAN_EXTRA_TICKERS_KEY`（见 `deploy/.env.example`）之后，每次扫描
++会先去取这份名单，给这些票各算一份最轻的结果：
++
++- 只有价格、状态、财报日、成交量分布。不拉期权链、不出票、不查内部人 / 8-K / 空头面，没有价值区
++  （app 里每个用户自己填）。
++- **不进报告和邮件**，也不进流水账。只写进 `latest-*.json` 的 `extra_results`，和 `results` 分开。
++- 状态和主名单的票存在同一个 `state.json` 里（只有定时尾盘扫描写，规则相同）。
++- 名单取不到就用上一次的（`data/extra_tickers.json`）；整段出什么错都不影响主扫描。
++- `--no-extras` 关掉；`--tickers` 的手工测试不带。
++
++不配这两个环境变量 = 一切照旧。
+diff --git a/deploy/.env.example b/deploy/.env.example
+index 9e42527..eb4bf0f 100644
+--- a/deploy/.env.example
++++ b/deploy/.env.example
+@@ -18,6 +18,12 @@ SCAN_EMAIL_TO=you@example.com
+ # SCAN_SMTP_USER=you@gmail.com
+ # SCAN_SMTP_PASS=app-password-here
+ 
++# 手机 app 的用户加了 watchlist.toml 以外的票时, 从 sec-filing-downloader 的手机接口取这份
++# 名单, 给它们各算一份轻量结果 (只有价格和状态, 不进邮件报告; 见 extras.py)。
++# 地址是站点的 /api/m/scan-tickers, KEY 要和那边的 MOBILE_SCANNER_KEY 一样。不配 = 不启用。
++# SCAN_EXTRA_TICKERS_URL=https://example.com/api/m/scan-tickers
++# SCAN_EXTRA_TICKERS_KEY=随机长串
++
+ # 开盘报告暂停邮寄 (照常扫描写盘), 到这个美东日期自动恢复; 删掉本行立即恢复
+ # SCAN_OPEN_EMAIL_OFF_UNTIL=2027-04-01
+ 
+diff --git a/extras.py b/extras.py
+new file mode 100644
+index 0000000..6594539
+--- /dev/null
++++ b/extras.py
+@@ -0,0 +1,131 @@
++"""别的用户的自选：手机 app 的用户加了 watchlist.toml 以外的票，这里给它们算一份最轻的结果。
++
++和主扫描完全分开 —— 主扫描的名单、报告、邮件、状态机、流水账一个字不变：
++
++  - 名单从 sec-filing-downloader 的手机接口取（SCAN_EXTRA_TICKERS_URL，带
++    SCAN_EXTRA_TICKERS_KEY）。没配 = 整个模块不启用。取不到就用上一次取到的那份
++    （data/extra_tickers.json），再没有就是空名单
++  - 只算价格和状态：不拉期权链、不出票、不查内部人 / 8-K / 空头面，没有价值区
++    （app 里每个用户自己填，状态标签由手机接口按各人的区间重贴）
++  - 结果不进 Markdown 报告和邮件，只写进 latest-*.json 的 extra_results（和 results 分开，
++    读 results 的老代码看不到它们）
++  - 状态和主名单的票存在同一个 state.json 里，右侧确认 / 持仓这类跨天的状态才接得上
++
++整段跑在 try 里：这是给别人的附加功能，出什么错都不能影响主扫描。
++"""
++from __future__ import annotations
++
++import json
++import os
++import re
++import urllib.error
++import urllib.request
++from concurrent.futures import ThreadPoolExecutor
++from pathlib import Path
++
++CACHE = Path(__file__).resolve().parent / "data" / "extra_tickers.json"
++MAX_EXTRA = 200                 # 再多就该换有授权的行情源了，不是加大这个数
++TIMEOUT_S = 8
++_TICKER_RE = re.compile(r"^[A-Z][A-Z.\-]{0,9}$")
++
++
++def parse(payload, known) -> list[str]:
++    """接口返回 -> 要额外扫的代码：格式合法、去重、不含主名单已有的、最多 MAX_EXTRA 个。
++    纯函数。payload 不是预期的形状（不是 {"tickers": [...]}）返回空名单。"""
++    raw = payload.get("tickers") if isinstance(payload, dict) else None
++    if not isinstance(raw, list):
++        return []
++    have = {str(k).upper() for k in known}
++    out: list[str] = []
++    for t in raw:
++        sym = str(t).strip().upper() if isinstance(t, str) else ""
++        if _TICKER_RE.match(sym) and sym not in have and sym not in out:
++            out.append(sym)
++    return out[:MAX_EXTRA]
++
++
++def fetch(url: str, key: str, timeout: float = TIMEOUT_S):
++    """GET 名单。任何失败返回 None（调用方退回缓存）。只认 https，本机调试可以用 http://localhost。"""
++    if not (url.startswith("https://") or url.startswith("http://localhost")
++            or url.startswith("http://127.0.0.1")):
++        return None
++    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}",
++                                               "Accept": "application/json"})
++    try:
++        with urllib.request.urlopen(req, timeout=timeout) as resp:
++            return json.loads(resp.read().decode("utf-8"))
++    except (urllib.error.URLError, OSError, ValueError):
++        return None
++
++
++def load(known, *, url: str | None = None, key: str | None = None,
++         cache_path: Path = CACHE, fetcher=fetch) -> tuple[list[str], str]:
++    """-> (要额外扫的代码, 一句说明)。没配地址返回 ([], "")。"""
++    url = os.environ.get("SCAN_EXTRA_TICKERS_URL", "") if url is None else url
++    key = os.environ.get("SCAN_EXTRA_TICKERS_KEY", "") if key is None else key
++    if not url:
++        return [], ""
++    payload = fetcher(url, key)
++    if payload is not None:
++        symbols = parse(payload, known)
++        try:
++            cache_path.parent.mkdir(parents=True, exist_ok=True)
++            cache_path.write_text(json.dumps({"tickers": symbols}), encoding="utf-8")
++        except OSError:
++            pass                        # 缓存写不进去不影响这一次
++        return symbols, f"{len(symbols)} 只"
++    try:
++        cached = json.loads(cache_path.read_text(encoding="utf-8"))
++    except (OSError, ValueError):
++        return [], "名单取不到, 也没有上一次的缓存"
++    # 缓存是当时的名单；这次的主名单可能变了，重新过一遍
++    symbols = parse(cached, known)
++    return symbols, f"名单取不到, 用上一次的 {len(symbols)} 只"
++
++
++def scan(symbols, *, batch_history, analyze_ticker, next_earnings, make_ticker,
++         ticker_defaults: dict, state: dict, regime: dict, settings: dict, mode: str,
++         workers: int = 4) -> list[dict]:
++    """给每只票算一份轻量结果。行情、分析函数都由 scanner 传进来（避免循环 import，
++    测试里也好替换）。单只失败只影响它自己。"""
++    if not symbols:
++        return []
++    cfg = {**ticker_defaults, "kind": "stock", "options": False, "value_zone": None}
++    hist = batch_history(list(symbols))
++
++    def one(sym: str) -> dict:
++        try:
++            r = analyze_ticker(sym, dict(cfg), hist.get(sym), state.get(sym, {}),
++                               regime, settings, mode, False)
++        except Exception as e:  # noqa: BLE001 — 一只票的任何错都不能带倒别的
++            r = {"symbol": sym, "state": "NO_DATA", "tech": None, "notes": [],
++                 "error": f"{type(e).__name__}: {e}"}
++        if r.get("tech") is not None:
++            try:
++                # None = 没查到（ETF 没有财报日是正常的），和主名单的 "" 同样处理
++                r["earnings"] = next_earnings(make_ticker(sym)) or ""
++            except Exception:  # noqa: BLE001
++                r["earnings"] = ""
++        r["extra"] = True
++        return r
++
++    with ThreadPoolExecutor(max_workers=workers) as pool:
++        return list(pool.map(one, symbols))
++
++
++def persist(results: list[dict], state: dict, next_persisted_state, d: str) -> None:
++    """尾盘定时扫描时把状态写进 state（和主名单同一套规则：出错的、没有行情的、
++    行情过期的不写）。调用方负责 save_state。"""
++    for r in results:
++        if r.get("error") or r.get("tech") is None:
++            continue
++        if r.get("stale_data"):
++            r["state_since"] = state.get(r["symbol"], {}).get("since")
++            continue
++        state[r["symbol"]] = next_persisted_state(state.get(r["symbol"], {}), r, d)
++        r["state_since"] = state[r["symbol"]]["since"]
++
++
++def for_json(results: list[dict]) -> list[dict]:
++    """写进 latest-*.json 的形状：去掉 cfg（和 results 一样）。"""
++    return [{k: v for k, v in r.items() if k != "cfg"} for r in results]
+diff --git a/scanner.py b/scanner.py
+index 52222f5..6e13129 100644
+--- a/scanner.py
++++ b/scanner.py
+@@ -58,6 +58,7 @@ import yfinance as yf
+ import btcratio
+ import calendar_events
+ import cta_state
++import extras
+ import filings8k
+ import insider
+ import mnav
+@@ -5351,6 +5352,8 @@ def main() -> int:
+                     help="skip 为什么在动 (whymove.py: β 拆解 + 申报/评级/新闻线索)")
+     ap.add_argument("--no-optflow", action="store_true",
+                     help="skip per-ticker option-flow summary (all expiries' volume; optflow.py)")
++    ap.add_argument("--no-extras", action="store_true",
++                    help="不扫手机 app 用户额外加的票 (extras.py)")
+     ap.add_argument("--no-events", action="store_true",
+                     help="skip the next-10-trading-days event table in the close report "
+                          "(calendar_events.py)")
+@@ -5425,6 +5428,23 @@ def main() -> int:
+             print(f"  {r['symbol']:<6} {status}")
+     results = [results_by_sym[s_] for s_ in symbols]
+ 
++    # 手机 app 用户额外加的票 (extras.py): 只算价格和状态, 不进下面任何一段报告 / 邮件 /
++    # 流水账, 最后单独写进 latest json 的 extra_results。--tickers 是只看几只的手工测试, 不带
++    extra_results: list = []
++    if not args.no_extras and not args.tickers:
++        try:
++            extra_symbols, extra_note = extras.load(tickers)
++            if extra_note:
++                print(f"  extras: {extra_note}")
++            extra_results = extras.scan(
++                extra_symbols, batch_history=batch_history, analyze_ticker=analyze_ticker,
++                next_earnings=next_earnings, make_ticker=yf.Ticker,
++                ticker_defaults=TICKER_DEFAULTS, state=state, regime=regime,
++                settings=settings, mode=mode, workers=args.workers)
++        except Exception as e:  # noqa: BLE001 — 附加功能, 出什么错都不能影响主扫描
++            print(f"  extras 失败 ({e!r}) — 跳过, 主扫描照常", file=sys.stderr)
++            extra_results = []
++
+     # open pass still wants earnings dates for the alert block
+     if fetch_earnings_only:
+         with ThreadPoolExecutor(max_workers=args.workers) as pool:
+@@ -5536,7 +5556,7 @@ def main() -> int:
+             print("  optflow 取不到: " + ", ".join(errs))
+     if mode == "close":
+         if manual:
+-            for r in results:
++            for r in results + extra_results:
+                 r["state_since"] = state.get(r["symbol"], {}).get("since")
+         else:
+             ivdf = append_iv_history(results, d)
+@@ -5561,6 +5581,8 @@ def main() -> int:
+                 prev = state.get(r["symbol"], {})
+                 state[r["symbol"]] = next_persisted_state(prev, r, d)
+                 r["state_since"] = state[r["symbol"]]["since"]
++            # 额外的票和主名单存在同一个 state 里 (右侧状态要跨天接得上), 规则相同
++            extras.persist(extra_results, state, next_persisted_state, d)
+             save_state(state)
+             # 推荐流水账与 iv_history/state 共用同一个 manual 闸: --force /
+             # --tickers 的手工重算是为了看一眼, 不是真发生的推荐, 记进去会给
+@@ -5627,6 +5649,8 @@ def main() -> int:
+         "mode": mode, "generated_et": now_et.isoformat(), "regime": regime,
+         "subject_summary": subject_summary, "quiet": quiet,
+         "results": [{k: v for k, v in r.items() if k != "cfg"} for r in results],
++        # 手机 app 用户额外加的票: 和 results 分开放, 读 results 的老代码看不到它们
++        "extra_results": extras.for_json(extra_results),
+     }
+     (REPORTS / f"latest-{mode}{suffix}.json").write_text(
+         json.dumps(latest, indent=2, ensure_ascii=False, default=str),
+diff --git a/test_signals.py b/test_signals.py
+index 05dd460..37b2889 100644
+--- a/test_signals.py
++++ b/test_signals.py
+@@ -11156,5 +11156,139 @@ class VolumeProfileTests(unittest.TestCase):
+         self.assertTrue(t["vp"]["6M"]["partial"])
+ 
+ 
++# ============================================================================
++# extras.py —— 手机 app 用户额外加的票
++# ============================================================================
++import extras as ex  # noqa: E402
++
++
++class ExtraTickersTests(unittest.TestCase):
++    def test_parse_validates_dedupes_and_skips_known(self):
++        payload = {"tickers": ["pltr", "PLTR", " shop ", "BRK-B", "NVDA", "bad$", "", 7, None,
++                               "TOOLONGTICKER", "-X", "A.B"]}
++        self.assertEqual(ex.parse(payload, {"NVDA": {}, "QQQ": {}}),
++                         ["PLTR", "SHOP", "BRK-B", "A.B"])
++        self.assertEqual(ex.parse({"tickers": [f"T{chr(65 + i // 26)}{chr(65 + i % 26)}"
++                                              for i in range(300)]}, {}).__len__(), ex.MAX_EXTRA)
++        for junk in (None, [], "x", {"tickers": "PLTR"}, {"other": ["PLTR"]}):
++            self.assertEqual(ex.parse(junk, {}), [])
++
++    def test_load_is_off_without_url(self):
++        calls = []
++        self.assertEqual(ex.load({}, url="", key="", fetcher=lambda *a: calls.append(a)), ([], ""))
++        self.assertEqual(calls, [])
++
++    def test_load_caches_and_falls_back(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            cache = Path(tmp) / "data" / "extra.json"
++            got = ex.load({"NVDA": {}}, url="https://x/api", key="k", cache_path=cache,
++                          fetcher=lambda url, key: {"tickers": ["PLTR", "NVDA", "SHOP"]})
++            self.assertEqual(got, (["PLTR", "SHOP"], "2 只"))
++            # 接口挂了: 用上一次的; 主名单这次多了 SHOP, 缓存里的 SHOP 不再重复扫
++            got = ex.load({"NVDA": {}, "SHOP": {}}, url="https://x/api", key="k",
++                          cache_path=cache, fetcher=lambda url, key: None)
++            self.assertEqual(got, (["PLTR"], "名单取不到, 用上一次的 1 只"))
++            # 没有缓存: 空名单, 说清楚
++            got = ex.load({}, url="https://x/api", key="k", cache_path=Path(tmp) / "none.json",
++                          fetcher=lambda url, key: None)
++            self.assertEqual(got, ([], "名单取不到, 也没有上一次的缓存"))
++
++    def test_fetch_refuses_plain_http_to_other_hosts(self):
++        # 带着密钥的请求不走明文: 不是 https 也不是本机, 直接不发
++        self.assertIsNone(ex.fetch("http://example.com/api/m/scan-tickers", "k"))
++        self.assertIsNone(ex.fetch("ftp://example.com/x", "k"))
++
++    def _scan(self, symbols, analyze=None, earnings=lambda tk: "2027-02-01", hist=None):
++        seen = {}
++
++        def fake_analyze(sym, cfg, h, prev, regime, settings, mode, fetch_options):
++            seen[sym] = (cfg, prev, mode, fetch_options)
++            return {"symbol": sym, "cfg": cfg, "state": "UPTREND", "notes": [], "error": None,
++                    "tech": {"close": 10.0, "as_of": "2026-12-01"}}
++        out = ex.scan(symbols, batch_history=lambda syms: hist if hist is not None
++                      else {s: object() for s in syms},
++                      analyze_ticker=analyze or fake_analyze, next_earnings=earnings,
++                      make_ticker=lambda sym: sym, ticker_defaults=sc.TICKER_DEFAULTS,
++                      state={"PLTR": {"state": "TREND", "since": "2026-11-01"}},
++                      regime={"stage": "NORMAL"}, settings=dict(sc.SETTINGS_DEFAULTS),
++                      mode="close", workers=2)
++        return out, seen
++
++    def test_scan_is_light_and_flagged(self):
++        out, seen = self._scan(["PLTR", "SHOP"])
++        self.assertEqual([r["symbol"] for r in out], ["PLTR", "SHOP"])
++        self.assertTrue(all(r["extra"] is True and r["earnings"] == "2027-02-01" for r in out))
++        cfg, prev, mode, fetch_options = seen["PLTR"]
++        self.assertFalse(fetch_options)                         # 不拉期权链
++        self.assertFalse(cfg["options"])
++        self.assertIsNone(cfg["value_zone"])                    # 价值区是各个用户自己的事
++        self.assertEqual(cfg["kind"], "stock")
++        self.assertEqual(prev, {"state": "TREND", "since": "2026-11-01"})   # 接着上一次的状态
++        self.assertEqual(seen["SHOP"][1], {})
++        self.assertEqual(self._scan([])[0], [])
++
++    def test_scan_isolates_failures(self):
++        def flaky(sym, cfg, h, prev, regime, settings, mode, fetch_options):
++            if sym == "BAD":
++                raise RuntimeError("boom")
++            return {"symbol": sym, "state": "UPTREND", "notes": [], "error": None,
++                    "tech": {"close": 1.0}}
++
++        def no_calendar(tk):
++            raise OSError("yahoo down")
++        out, _ = self._scan(["BAD", "OK"], analyze=flaky, earnings=no_calendar)
++        bad, ok = out
++        self.assertEqual(bad["state"], "NO_DATA")
++        self.assertIn("boom", bad["error"])
++        self.assertTrue(bad["extra"])
++        self.assertEqual(ok["earnings"], "")                    # 财报日查不到不算失败
++        self.assertIsNone(ok["error"])
++
++    def test_scan_runs_the_real_analyzer(self):
++        # 真的 analyze_ticker + 合成行情: 没有价值区的票只会落在不看价值区的四个状态里
++        idx = pd.bdate_range(end="2026-12-01", periods=260)
++        px = pd.Series(np.linspace(50, 100, len(idx)), index=idx)
++        df = pd.DataFrame({"Open": px, "High": px * 1.01, "Low": px * 0.99, "Close": px,
++                           "Volume": 1e6, "Dividends": 0.0, "Stock Splits": 0.0})
++        out, _ = self._scan(["PLTR"], analyze=sc.analyze_ticker, hist={"PLTR": df})
++        (r,) = out
++        self.assertIsNone(r["error"])
++        self.assertIn(r["state"], ("UPTREND", "PULLBACK", "CONFIRMED", "TREND"))
++        self.assertIsNone(r["csp"])
++        self.assertIsNone(r["leap"])
++        self.assertAlmostEqual(r["tech"]["close"], 100.0)
++        self.assertNotIn("cfg", ex.for_json(out)[0])
++
++    def test_persist_follows_the_main_rules(self):
++        state = {"OLD": {"state": "TREND", "since": "2026-11-01"}}
++        results = [
++            {"symbol": "NEW", "state": "UPTREND", "prev_state": "UPTREND", "error": None,
++             "tech": {"close": 1.0}},
++            {"symbol": "ERR", "state": "NO_DATA", "error": "x", "tech": None},
++            {"symbol": "OLD", "state": "PULLBACK", "prev_state": "TREND", "error": None,
++             "tech": {"close": 1.0}, "stale_data": True},
++        ]
++        ex.persist(results, state, sc.next_persisted_state, "2026-12-01")
++        self.assertEqual(state["NEW"]["state"], "UPTREND")
++        self.assertEqual(results[0]["state_since"], state["NEW"]["since"])
++        self.assertNotIn("ERR", state)
++        # 行情过期的不落盘: 不能拿昨天的价把今天的状态转换用掉
++        self.assertEqual(state["OLD"], {"state": "TREND", "since": "2026-11-01"})
++        self.assertEqual(results[2]["state_since"], "2026-11-01")
++
++    def test_wired_into_main_without_touching_the_report(self):
++        import inspect
++        src = inspect.getsource(sc.main)
++        self.assertIn("extras.scan(", src)
++        self.assertIn("extras.persist(extra_results", src)
++        self.assertIn('"extra_results": extras.for_json(extra_results)', src)
++        # 报告、邮件主题、流水账、提醒只吃 results, 不吃 extra_results
++        for call in ("render_close(results", "render_open(results", "journal_rows(results",
++                     "close_subject_summary(\n                results",
++                     "report_alert_reasons(results"):
++            self.assertIn(call, src)
++        self.assertEqual(src.count("extra_results"), 8)
++
++
+ if __name__ == "__main__":
+     unittest.main(verbosity=2)

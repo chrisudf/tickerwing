@@ -1,0 +1,344 @@
+diff --git a/app/mobile_limit.py b/app/mobile_limit.py
+new file mode 100644
+index 0000000..b17a857
+--- /dev/null
++++ b/app/mobile_limit.py
+@@ -0,0 +1,68 @@
++# -*- coding: utf-8 -*-
++"""手机接口的限流：按「谁」和「哪类请求」数最近一段时间的次数，超了回 429。
++
++三档：
++  - 注册 / 密码登录：按来源 IP，防有人拿邀请码或密码一个个试。密码登录另有按用户名的
++    连错锁定（mobile_store.login），两道各管各的
++  - 登录后的所有请求：按用户，防写坏的客户端把服务器刷爆
++  - 要去 SEC 取数的请求（财务、分部、内部人、增发）：按用户另数一份，上限低得多 ——
++    服务器对 SEC 用的是同一个联系邮箱、同一份 10 次 / 秒的额度，一个人刷不能连累所有人
++
++计数放在进程内存里：服务是单进程部署，重启清零无所谓。多进程部署的话每个进程各数各的，
++上限实际是 N 倍，要换成共享存储。
++"""
++from __future__ import annotations
++
++import os
++import time
++from collections import deque
++
++AUTH = ("auth", 20, 60.0)       # 每个 IP 每分钟 20 次注册 / 登录
++USER = ("user", 240, 60.0)      # 每个用户每分钟 240 次请求
++SEC = ("sec", 30, 60.0)         # 每个用户每分钟 30 次要去 SEC 取数的请求
++
++_MAX_KEYS = 20_000
++
++
++class Limiter:
++    def __init__(self, clock=time.monotonic):
++        self._clock = clock
++        self._hits: dict[tuple, deque] = {}
++
++    def reset(self) -> None:
++        self._hits.clear()
++
++    def allow(self, bucket: tuple, who: str) -> float:
++        """记一次。没超返回 0；超了返回还要等几秒（这一次不计数）。"""
++        name, limit, per = bucket
++        now = self._clock()
++        q = self._hits.setdefault((name, who), deque())
++        while q and now - q[0] >= per:
++            q.popleft()
++        if len(q) >= limit:
++            return max(per - (now - q[0]), 0.1)
++        q.append(now)
++        if len(self._hits) > _MAX_KEYS:
++            self._prune(now)
++        return 0.0
++
++    def _prune(self, now: float) -> None:
++        """key 太多时清掉已经没有近期记录的（一堆不同 IP 各来一次的情况）。"""
++        longest = max(AUTH[2], USER[2], SEC[2])
++        for key in [k for k, q in self._hits.items() if not q or now - q[-1] >= longest]:
++            del self._hits[key]
++
++
++limiter = Limiter()
++
++
++def client_ip(request) -> str:
++    """请求从哪来。服务在反向代理后面时，直连的对端永远是代理自己 —— 所有人会被算成一个人。
++    MOBILE_TRUST_PROXY=1 时改看代理写的 X-Forwarded-For 第一个地址。只有在服务**只能**经
++    代理访问时才能开：能直连的话，这个头谁都能随便写。"""
++    if os.environ.get("MOBILE_TRUST_PROXY", "").strip().lower() in ("1", "true", "yes"):
++        forwarded = request.headers.get("x-forwarded-for", "")
++        first = forwarded.split(",")[0].strip()
++        if first:
++            return first
++    return request.client.host if request.client else "unknown"
+diff --git a/app/mobile_service.py b/app/mobile_service.py
+index 2b4fc28..4235035 100644
+--- a/app/mobile_service.py
++++ b/app/mobile_service.py
+@@ -47,11 +47,11 @@ import tomllib
+ from datetime import date, timedelta
+ from pathlib import Path
+ 
+-from fastapi import APIRouter, Depends, Header, Query
++from fastapi import APIRouter, Depends, Header, Query, Request
+ from pydantic import BaseModel
+ 
+ from . import edgar, financials_service, insider_service, mobile_store as store
+-from . import offering_service, pe_rank_service, segments_service
++from . import mobile_limit, offering_service, pe_rank_service, segments_service
+ from . import ticker_card_service as tc
+ from .common import FREQ_PATTERN, YEARS_MAX, YEARS_MIN, validate_ticker
+ from .mobile_view import (NEAR_PCT_DEFAULT, RIGHT_SIDE, ZONE_STATES, base_state,
+@@ -74,10 +74,28 @@ def current_user(authorization: str | None = Header(default=None)) -> dict:
+     user = store.user_for_token(token.strip()) if scheme.lower() == "bearer" else None
+     if user is None:
+         raise edgar.EdgarError(401, "未登录或 token 无效")
++    _throttle(mobile_limit.USER, str(user["id"]))
+     # 当前这个 token 留着：退出登录、改密码要知道是哪一个。不会出现在任何返回里
+     return {**user, "token": token.strip()}
+ 
+ 
++def _throttle(bucket: tuple, who: str) -> None:
++    wait = mobile_limit.limiter.allow(bucket, who)
++    if wait:
++        raise edgar.EdgarError(429, f"请求太频繁，{int(wait) + 1} 秒后再试")
++
++
++def sec_user(user: dict = Depends(current_user)) -> dict:
++    """要去 SEC 取数的接口用这个：在普通额度之外再数一份更紧的。"""
++    _throttle(mobile_limit.SEC, str(user["id"]))
++    return user
++
++
++def auth_gate(request: Request) -> None:
++    """注册和密码登录：还没有用户，按来源 IP 数。"""
++    _throttle(mobile_limit.AUTH, mobile_limit.client_ip(request))
++
++
+ def _defaults_allowed(user: dict) -> bool:
+     public = os.environ.get("MOBILE_PUBLIC_DEFAULT_ZONES", "1").strip().lower() not in (
+         "0", "false", "no")
+@@ -422,7 +440,7 @@ def _account_error(e: store.AccountError) -> edgar.EdgarError:
+     return edgar.EdgarError(429 if e.locked else 400, str(e))
+ 
+ 
+-@router.post("/auth/register")
++@router.post("/auth/register", dependencies=[Depends(auth_gate)])
+ def register(body: RegisterBody):
+     try:
+         uid, token = store.register(body.invite, body.username, body.password)
+@@ -432,7 +450,7 @@ def register(body: RegisterBody):
+     return {"token": token, "user": _public_user(user)}
+ 
+ 
+-@router.post("/auth/login")
++@router.post("/auth/login", dependencies=[Depends(auth_gate)])
+ def login(body: LoginBody):
+     try:
+         user, token = store.login(body.username, body.password)
+@@ -713,7 +731,7 @@ async def m_financials(
+     ticker: str,
+     freq: str = Query(default="quarterly", pattern=FREQ_PATTERN),
+     years: int = Query(default=3, ge=YEARS_MIN, le=YEARS_MAX),
+-    user: dict = Depends(current_user),
++    user: dict = Depends(sec_user),
+ ):
+     ticker = validate_ticker(ticker)
+     facts, info = await financials_service._facts_and_info(ticker, edgar.contact_email())
+@@ -725,7 +743,7 @@ async def m_segments(
+     ticker: str,
+     freq: str = Query(default="quarterly", pattern=FREQ_PATTERN),
+     years: int = Query(default=3, ge=YEARS_MIN, le=YEARS_MAX),
+-    user: dict = Depends(current_user),
++    user: dict = Depends(sec_user),
+ ):
+     return trim_segments(await segments_service.segments(validate_ticker(ticker), freq, years))
+ 
+@@ -827,11 +845,11 @@ def offering_summary(d: dict) -> dict:
+ 
+ 
+ @router.get("/insider/{ticker}")
+-async def m_insider(ticker: str, user: dict = Depends(current_user)):
++async def m_insider(ticker: str, user: dict = Depends(sec_user)):
+     return trim_insider(await insider_service._load(validate_ticker(ticker), 1,
+                                                     edgar.contact_email()))
+ 
+ 
+ @router.get("/offering/{ticker}")
+-async def m_offering(ticker: str, user: dict = Depends(current_user)):
++async def m_offering(ticker: str, user: dict = Depends(sec_user)):
+     return offering_summary(await offering_service.offering(validate_ticker(ticker)))
+diff --git a/deploy/docker-compose.yml b/deploy/docker-compose.yml
+index c3b2dd1..5be740a 100644
+--- a/deploy/docker-compose.yml
++++ b/deploy/docker-compose.yml
+@@ -19,6 +19,9 @@ services:
+       SEC_MAX_FILES: "10"          # zip 在内存里打，1GB 机器扛不住 60 份
+       TZ: Australia/Brisbane       # pe_rank 文件名日期与本机一致
+       IBKR_DIR: /ibkr              # 单票概况卡的持仓块（ticker_card_service），见下方挂载
++      # 手机接口的注册 / 登录限流按来源 IP 数。这个服务只 expose 给 proxy 网络、外面只能经
++      # Caddy 进来，所以可以信 Caddy 写的 X-Forwarded-For；不开的话所有人都算成 Caddy 一个 IP
++      MOBILE_TRUST_PROXY: "1"
+     volumes:
+       - jobs:/app/jobs             # insider / segments 磁盘缓存
+       - reports:/app/reports       # pe_rank 结果（watchlist 页读最近一份）
+diff --git a/docs/mobile-api.md b/docs/mobile-api.md
+index fa12b55..bd91b31 100644
+--- a/docs/mobile-api.md
++++ b/docs/mobile-api.md
+@@ -129,12 +129,26 @@ scanner 结果里的 `notes` / `csp` / `leap` / `spread` / `ladder` / `rr25` / `
+ `gate_lines` / `halt_csp`，以及持仓快照，都不出现在任何一个手机接口的返回里
+ （`tests/test_mobile_service.py::test_option_tickets_and_holdings_never_leave` 钉住这一条）。
+ 
++## 限流
++
++超了回 429 和要等几秒。代码在 `app/mobile_limit.py`。
++
++| 档 | 按什么数 | 上限 | 管哪些请求 |
++|---|---|---|---|
++| 注册 / 登录 | 来源 IP | 每分钟 20 次 | `/auth/register`、`/auth/login` |
++| 普通 | 用户 | 每分钟 240 次 | 登录后的所有请求 |
++| 取数 | 用户 | 每分钟 30 次 | 财务、分部、内部人、增发（要去 SEC 的那几个） |
++
++取数那一档单独数、上限低：服务器对 SEC 用的是同一个联系邮箱、同一份 10 次 / 秒的额度，
++一个人刷不能连累所有人。密码登录另有按用户名的连错锁定，和按 IP 的这道各管各的。
++
+ ## 环境变量
+ 
+ | 变量 | 默认 | 作用 |
+ |---|---|---|
+ | `MOBILE_DB` | `jobs/mobile/mobile.db` | 用户库路径 |
+ | `MOBILE_PUBLIC_DEFAULT_ZONES` | `1` | 设成 `0` 后，非 owner 用户看不到默认价值区，只剩自己填的 |
++| `MOBILE_TRUST_PROXY` | 空 | 设成 `1` 后限流按 `X-Forwarded-For` 认来源 IP。只有服务只能经反向代理访问时才能开（compose 里已开） |
+ | `MOBILE_CORS_ORIGINS` | 空 | 逗号分隔的来源。只有用浏览器调试 app 的网页版时才需要 |
+ | `MOBILE_PUSH` | 空（不推） | 设成 `1` 才起推送轮询 |
+ | `MOBILE_PUSH_INTERVAL` | `60` | 轮询间隔（秒），最小 10 |
+@@ -163,4 +177,5 @@ handle {
+ 
+ - 动态不存历史，换一份扫描就换一批。
+ - 用户自己填的价值区没有「上一次的位置」可比，所以「进入价值区」这类事件只有默认区间能报。
+-- 没有邮箱验证和找回密码；接口整体没有限流（密码登录有按用户名的连错锁定）。
++- 没有邮箱验证和找回密码。
++- 限流的计数在进程内存里：单进程部署没问题，多进程要换成共享存储。
+diff --git a/tests/test_mobile_limit.py b/tests/test_mobile_limit.py
+new file mode 100644
+index 0000000..1b48970
+--- /dev/null
++++ b/tests/test_mobile_limit.py
+@@ -0,0 +1,101 @@
++# -*- coding: utf-8 -*-
++"""手机接口限流：三档各数各的，超了回 429，过了时间窗恢复。"""
++import pytest
++
++from app import financials_service, mobile_limit as ml
++from app import mobile_store as store
++from tests.test_mobile_financials import WEB
++from tests.test_mobile_service import env  # noqa: F401 —— fixture
++
++
++class Clock:
++    def __init__(self):
++        self.t = 1000.0
++
++    def __call__(self):
++        return self.t
++
++
++def test_sliding_window():
++    clock = Clock()
++    lim = ml.Limiter(clock)
++    bucket = ("x", 3, 10.0)
++    assert [lim.allow(bucket, "a") for _ in range(3)] == [0.0, 0.0, 0.0]
++    assert lim.allow(bucket, "a") == pytest.approx(10.0)          # 第 4 次：要等到第 1 次过期
++    assert lim.allow(bucket, "b") == 0.0                          # 各人各的
++    assert lim.allow(("y", 3, 10.0), "a") == 0.0                  # 各档各的
++    clock.t += 4
++    assert lim.allow(bucket, "a") == pytest.approx(6.0)
++    clock.t += 6                                                  # 前 3 次都满 10 秒了
++    assert [lim.allow(bucket, "a") for _ in range(3)] == [0.0, 0.0, 0.0]   # 被拒的那两次没占位置
++    assert lim.allow(bucket, "a") > 0
++    lim.reset()
++    assert lim.allow(bucket, "a") == 0.0
++
++
++def test_prune_drops_idle_keys():
++    clock = Clock()
++    lim = ml.Limiter(clock)
++    for i in range(50):
++        lim.allow(ml.AUTH, f"ip{i}")
++    clock.t += 61
++    lim.allow(ml.AUTH, "fresh")
++    lim._prune(clock.t)
++    assert list(lim._hits) == [("auth", "fresh")]
++
++
++def test_client_ip_only_trusts_forwarded_header_when_told(monkeypatch):
++    class Req:
++        headers = {"x-forwarded-for": "203.0.113.9, 10.0.0.1"}
++
++        class client:
++            host = "172.18.0.5"
++    monkeypatch.delenv("MOBILE_TRUST_PROXY", raising=False)
++    assert ml.client_ip(Req) == "172.18.0.5"                     # 默认不信：这个头谁都能写
++    monkeypatch.setenv("MOBILE_TRUST_PROXY", "1")
++    assert ml.client_ip(Req) == "203.0.113.9"
++    Req.headers = {}
++    assert ml.client_ip(Req) == "172.18.0.5"
++
++
++def test_login_attempts_are_limited_per_ip(env):  # noqa: F811
++    client, _, _ = env
++    n = ml.AUTH[1]
++    for i in range(n):
++        r = client.post("/api/m/auth/login", json={"username": f"user{i}", "password": "x" * 8})
++        assert r.status_code == 400                               # 每次换一个用户名：绕不过按 IP 的这道
++    r = client.post("/api/m/auth/login", json={"username": "another", "password": "x" * 8})
++    assert r.status_code == 429 and "太频繁" in r.json()["detail"]
++    r = client.post("/api/m/auth/register", json={"invite": "x", "username": "abc", "password": "x" * 8})
++    assert r.status_code == 429                                   # 注册和登录共用这一档
++
++
++def test_sec_backed_endpoints_have_their_own_tighter_budget(env, monkeypatch):  # noqa: F811
++    client, login, _ = env
++
++    async def facts(ticker, email):
++        return {"ticker": ticker}, {"name": "ABC"}
++    monkeypatch.setattr(financials_service, "_facts_and_info", facts)
++    monkeypatch.setattr(financials_service, "_reshape", lambda f, i, freq, years: WEB)
++    monkeypatch.setenv("SEC_EMAIL", "test@example.com")
++    a, b = login("a"), login("b")
++    for _ in range(ml.SEC[1]):
++        assert client.get("/api/m/financials/ABC", headers=a).status_code == 200
++    assert client.get("/api/m/financials/ABC", headers=a).status_code == 429
++    assert client.get("/api/m/insider/ABC", headers=a).status_code == 429          # 同一档
++    assert client.get("/api/m/me/watchlist", headers=a).status_code == 200         # 不去 SEC 的不受影响
++    assert client.get("/api/m/financials/ABC", headers=b).status_code == 200       # 别人不受影响
++
++
++def test_general_budget_per_user(env, monkeypatch):  # noqa: F811
++    client, login, _ = env
++    monkeypatch.setattr(ml, "USER", ("user", 5, 60.0))
++    a, b = login("a"), login("b")
++    for _ in range(5):
++        assert client.get("/api/m/me", headers=a).status_code == 200
++    r = client.get("/api/m/me", headers=a)
++    assert r.status_code == 429 and "秒后再试" in r.json()["detail"]
++    assert client.get("/api/m/me", headers=b).status_code == 200
++    # 没登录的请求不占任何人的额度，直接 401
++    assert client.get("/api/m/me").status_code == 401
++    assert store.user_for_token(a["Authorization"].split()[1]) is not None
+diff --git a/tests/test_mobile_service.py b/tests/test_mobile_service.py
+index 882d3e3..10463d1 100644
+--- a/tests/test_mobile_service.py
++++ b/tests/test_mobile_service.py
+@@ -77,6 +77,9 @@ def env(tmp_path, monkeypatch):
+     monkeypatch.setattr(pe_rank_service, "OUT_DIR", pe)
+     monkeypatch.setenv("MOBILE_DB", str(tmp_path / "m.db"))
+     monkeypatch.delenv("MOBILE_PUBLIC_DEFAULT_ZONES", raising=False)
++    from app import mobile_limit
++    mobile_limit.limiter.reset()        # 限流计数在进程内存里，别让上一个用例的请求算到这个头上
++    monkeypatch.delenv("MOBILE_TRUST_PROXY", raising=False)
+     # 公司名来自 SEC 的代码表：测试里一律不联网，表给一份假的
+ 
+     async def no_network():

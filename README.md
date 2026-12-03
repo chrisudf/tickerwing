@@ -1,0 +1,355 @@
+# TickerWing
+
+watchlist-scanner 和 sec-filing-downloader 的手机端（iOS / 安卓），React Native + Expo SDK 58。
+app 的名字是 TickerWing（2026-12-03 定的）；目录名和 `package.json` 里还叫 watchlist-mobile，没改。
+
+计划内的功能都写完了，后端和 scanner 的改动以 patch 形式放在这个目录里。验证到的程度：浏览器的
+网页版逐页点过；安卓模拟器里（Expo Go）点击、滚动、输入、拖动排序都实际操作过；iPhone 模拟器里
+每个页面都打开看过，拖动排序由作者试过；**真机没跑过，推送没收到过**。
+接下来要你做的事在 [docs/上架前清单.md](docs/上架前清单.md)。
+
+## 有什么
+
+| 页面 | 内容 |
+|---|---|
+| 登录 | 三种方式：用户名密码、用邀请码注册、用服务器发的 token。登录信息存系统钥匙串 |
+| 自选 | 市场状态（VIX、期限结构）、每只票的图标、公司名、现价、涨跌、状态、相对价值区的位置、PE 分位、财报日；**长按一行拖动排序** |
+| 个股卡片 | 报价和状态、价值区（可改成自己的）、相对均线的位置、估值、近 7 天申报、内部人、增发和 ATM、成交量分布 |
+| 内部人交易 | 近一年 Form 4 的全部交易：买入 / 卖出 / 计划卖出的汇总，逐笔明细，点开是 SEC 原文 |
+| 财务图表 | 近四季的四个数；营收和净利润、利润率、稀释 EPS、现金流、回购和分红、现金和债务、利润瀑布、分部营收、客户集中度；季度 / 年度切换；每张图可切成表格 |
+| 动态 | 最近一份扫描里和自己名单有关的事：状态变化、跌破 20 日线、低于价值区下沿、申报、内部人、财报和除息 |
+| 编辑名单 | 增删、排序；加票时到 SEC 的公司表里核对代码和公司名；默认名单以外的票也能加 |
+| 设置 | 账号（改密码、删除账号）、名单、通知（开关这台设备、四个类别、静音时段）、关于、退出登录 |
+
+手机端不出期权票（CSP / LEAP），不显示持仓，没有 LLM 财报解读。
+
+外观：深色是纯黑底，列表不用卡片、一行一只票、细线分隔，标的图标是圆角方块；浅色是白底。
+图标不是 app 直接去图标站取的，都找自己的服务器要（`/api/m/logo/{ticker}`），取不到显示字母方块。
+拖动排序用的是 `react-native-sortables`，它要求根布局包在 `GestureHandlerRootView` 里。
+
+app 图标和启动画面用的是 TickerWing 的蜂鸟图，原图在 `assets/brand/tickerwing.png`（透明底）。
+所有尺寸由 `scripts/make-icons.py` 一次生成，只做裁边、缩放、摆位置、配白底，不改图本身：iOS 26 的
+分层图标、安卓自适应图标的前景 / 背景 / 单色、网页小图标、启动画面（浅色白底、深色黑底，同一张图）。
+换了原图或想调大小，改脚本顶上的比例再跑一遍：
+
+```bash
+~/Desktop/watchlist-mobile-backend/venv/bin/python scripts/make-icons.py
+```
+
+## 目录
+
+```
+src/app/                页面（Expo Router，文件即路由）
+  _layout.tsx             根布局：登录守卫、数据缓存、点通知跳转
+  login.tsx               登录 / 注册
+  (tabs)/                 三个 tab：index 自选、feed 动态、settings 设置
+  ticker/[symbol].tsx     个股卡片
+  financials/[symbol].tsx 财务图表
+  insider/[symbol].tsx    内部人交易明细
+  edit-watchlist.tsx      编辑名单
+src/lib/                api.ts 类型和请求 · queries.ts 每屏一个查询 · session.tsx 登录状态
+                        push.ts 权限 / token / 点通知跳转（网页版 push.web.ts 是空实现）· device.ts 设备登记
+                        chart-theme.ts 图表配色、数字格式、ECharts 配置
+src/components/         ui.tsx 共用小件 · ticker-icon.tsx 标的图标 · zone-bar.tsx 价值区横条 · app-tabs 原生 / 网页各一份
+                        chart.tsx ECharts 的薄封装 · chart-card.tsx 一张图表卡片（图 + 表格视图）
+src/constants/theme.ts  颜色和间距
+metro.config.js         打包配置：把 tslib 指到 ES 模块版本（echarts 需要，原因写在文件里）
+eas.json                EAS 打包的三档配置
+scripts/dev-api.sh      在本机起后端、建测试用户、发邀请码
+backend-patches/        给 sec-filing-downloader 的 13 张 patch
+scanner-patches/        给 watchlist-scanner 的 2 张 patch
+docs/上架前清单.md       接下来要你做的事，和上架前要想清楚的事
+```
+
+## 后端 patch
+
+app 只认 `/api/m/*`。基座是 sec-filing-downloader main `d5fef5d`（PR #51 之后），按顺序打：
+
+| patch | 内容 | pytest |
+|---|---|---|
+| `0001-mobile-api` | token 登录、名单、价值区、个股卡片、动态 | 1131 → 1154 |
+| `0002-mobile-push` | 设备登记、通知类别、推送轮询和发送 | → 1180 |
+| `0003-mobile-financials` | 财务和分部营收接口 | → 1186 |
+| `0004-eps-split-basis` | 每股收益和股本换算到最新拆股口径 | → 1204 |
+| `0005-mobile-split-note` | 手机财务页上「已按拆股换算」的说明 | → 1205 |
+| `0006-mobile-quiet-hours` | 推送的静音时段 | → 1212 |
+| `0007-mobile-card-details` | 内部人明细、增发、利润瀑布、客户集中度、公司名 | → 1221 |
+| `0008-mobile-push-receipts` | 推送回执：确认真的送达 | → 1228 |
+| `0009-mobile-accounts` | 邀请码注册、密码登录、改密码、退出、删号 | → 1240 |
+| `0010-mobile-rate-limits` | 接口限流 | → 1246 |
+| `0011-mobile-extra-tickers` | 别的用户加的票：给 scanner 的名单 + 并进扫描结果 | → 1248 |
+| `0012-mobile-logos` | 标的图标：从上游取一次、整理成统一方图、存盘（新增依赖 Pillow） | → 1269 |
+| `0013-mobile-extras-data` | 用户自己加的票也有 PE（单独一份文件，不进网页那张表）；卡片上也有申报和内部人；「不在表里」换成看得懂的话 | → 1280 |
+
+```bash
+cd /path/to/sec-filing-downloader
+for p in /path/to/watchlist-mobile/backend-patches/00*.patch; do git apply "$p"; done
+pytest -q
+```
+
+每张都在全新 clone 上验证过：能干净打上，打完测试全过。
+
+`0004` 不依赖手机接口，可以单独打在 main 上（1131 → 1149）。它改的是 `valuation/fetch_facts.py`，
+所以网页端的财务图表和估值管道读到的历史 EPS / 股本也跟着变，详见下面「拆股口径」。
+
+接口说明、账号和 token 怎么建、限流、部署时 Caddy 要改的一处，都在 patch 带的 `docs/mobile-api.md` 里。
+
+## scanner patch
+
+`scanner-patches/` 里 2 张，基座是 watchlist-scanner main `2de33de`（PR #53 之后），按顺序打：
+
+| patch | 做什么 | 测试 |
+|---|---|---|
+| `0001-extra-tickers` | 每次扫描多算一份「手机用户加的、默认名单以外的票」：价格、状态、财报日、成交量分布 | 852 → 861 |
+| `0002-extras-filings-insider` | 这些票里看的人最多的 40 只，另外查近 7 天的申报和内部人买入 | → 864 |
+
+```bash
+cd /path/to/watchlist-scanner
+for p in /path/to/watchlist-mobile/scanner-patches/*.patch; do git apply "$p"; done
+python test_signals.py
+```
+
+主扫描的名单、报告、邮件、流水账一个字不变；这些票的结果只写进 `latest-*.json` 的 `extra_results`。
+不配环境变量就不启用。说明在 patch 带的 `extras.py` 文件头和 README 一节里。
+
+## 本机跑起来
+
+需要：打过 patch 的 sec-filing-downloader、watchlist-scanner 和一个装好依赖的 Python 环境。
+**这台电脑上已经放好了，在 `~/Desktop/watchlist-mobile-backend/`**（里面有自己的 README）：
+
+| 目录 | 是什么 |
+|---|---|
+| `sec-filing-downloader/` | 工作副本：main `d5fef5d` + 13 张 patch 的改动，都没 commit |
+| `watchlist-scanner/` | 工作副本：main `2de33de` + 1 张 patch 的改动，没 commit；`reports/` 里有一份手动扫描的结果 |
+| `pristine/` | 两个仓库没改过的 clone，出 patch 和验证时当基座用 |
+| `venv/` | Python 3.14 环境，依赖版本记在 `tools/requirements-dev.txt` |
+| `tools/mkpatch.sh` | 出下一张 patch，并在全新 clone 上把整串打一遍、跑测试 |
+| `cache/companyfacts/` | 约 80 家公司的 SEC 财务数据（核对拆股口径时用的，316MB，不要了可以删） |
+
+路径写在 `.dev/paths.env` 里（`.dev/` 不进 git）。换地方就改这三行：
+
+```bash
+SFD_DIR=/path/to/sec-filing-downloader
+SFD_PYTHON=/path/to/venv/bin/python
+SCANNER_DIR=/path/to/watchlist-scanner
+SEC_EMAIL=你的邮箱            # 财务图表、内部人、增发要去 SEC 取数
+```
+
+后端或 scanner 改了代码以后，出下一张 patch：
+
+```bash
+~/Desktop/watchlist-mobile-backend/tools/mkpatch.sh backend 0013-名字.patch
+~/Desktop/watchlist-mobile-backend/tools/mkpatch.sh scanner 0002-名字.patch
+~/Desktop/watchlist-mobile-backend/tools/mkpatch.sh backend --verify   # 只验证现有的整串
+```
+
+然后：
+
+```bash
+npm install
+scripts/dev-api.sh add-user dev     # 建一个本机用户，token 写到 .dev/token.txt
+scripts/dev-api.sh add-invite       # 想试注册的话：发一个邀请码，写到 .dev/invite.txt
+scripts/dev-api.sh                  # 起后端，端口 8756
+npx expo start                      # 另开一个终端
+```
+
+- **手机上看**：装 Expo Go，扫终端里的二维码。手机和电脑要在同一个 Wi-Fi；登录页选「用 token」，
+  服务器地址填 `http://<电脑的局域网 IP>:8756`，token 是 `.dev/token.txt` 里那串。
+- **iPhone 模拟器里看**：这台电脑的 `xcode-select` 指向命令行工具，要带上 Xcode 的路径：
+  `DEVELOPER_DIR=/Applications/Xcode-27.1.app/Contents/Developer npx expo start --ios`。
+  第一次会往模拟器里装 Expo Go。模拟器里服务器地址用 `http://localhost:8756` 就行。
+- **安卓模拟器里看**：已经建了一个叫 `watchlist-test` 的模拟器（没动 `Pixel-Canva`）。
+  先 `~/Library/Android/sdk/emulator/emulator -avd watchlist-test`，再
+  `adb reverse tcp:8081 tcp:8081` 和 `adb reverse tcp:8756 tcp:8756`（模拟器里的 localhost 是它自己，
+  要把电脑的端口转进去），然后 `ANDROID_HOME=~/Library/Android/sdk npx expo start --android`。
+- **安卓上一条命令把主要路径点一遍**：`python3 scripts/sim/android-smoke.py`（约两分钟；要模拟器、本机后端、
+  开发服务都开着）。登录 → 自选 → 个股 → 改价值区再恢复 → 财务图表 → 动态 → 静音时段的系统时间选择器 →
+  长按拖动排序，每一步都看屏上的文字或问后端确认；它改过的数据结束时会改回去。
+- **模拟器里自动点和截图**：`scripts/sim/android.py`（按文字找控件、点、输入、滑动、长按拖动、截图）
+  和 `scripts/sim/ios-shot.sh`（开深链接、截图；iOS 上不能点）。截图存在 `.dev/shots/`。
+- **电脑上看**：`npx expo start` 后按 `w`，或直接开 `http://localhost:8081`。网页版只用来调界面。
+  `.env.local` 里的 `EXPO_PUBLIC_API_URL` 会预填登录页的服务器地址。
+
+### PE 分位表
+
+个股页的「估值」和自选页的「PE · 10 年分位」读的是后端另一个任务的结果，不是扫描的一部分。
+线上靠每周定时任务或网页上的刷新按钮生成；本机要自己跑一遍（约 5 分钟，会去 SEC 和 Yahoo 取数），
+没跑过就显示「还没有 PE 分位表」：
+
+```bash
+cd ~/Desktop/watchlist-mobile-backend/sec-filing-downloader && set -a && . ~/Desktop/watchlist-mobile/.dev/paths.env && set +a && ../venv/bin/python valuation/pe_rank.py --watchlist ../watchlist-scanner/watchlist.toml
+```
+
+结果写在后端目录的 `reports/pe_rank/`（不进 git，也不进 patch）。表只覆盖默认名单里的票，
+用户自己加的票显示「不在 watchlist PE 表里」；ETF 没有 PE。
+
+### 看平时见不到的界面状态
+
+本机那份真实的扫描结果是手动跑的：没有申报、没有内部人、没有 PE 表，卡片上那几块永远是「没有」。
+要看它们有内容时的样子，用样本数据起后端（和平时那个二选一，同一个端口）：
+
+```bash
+scripts/dev-api.sh sample
+```
+
+样本拿真实结果当底（价格、均线、成交量分布是真的），再叠一层假的：NVDA 有三条申报、内部人集中买入、
+几天后财报和除息；GOOG 状态变成右侧确认；MSFT 跌破 20 日线；TSLA 申报没取到、剔掉一次性项目后亏损；
+SOFI 默认价值区因拆股作废；COHR 取数失败；PE 表里有普通的、剔一次性的、亏损的、ETF、不在表里的。
+**都不是真事**：每条假申报的摘要以「【样本】」开头，首页市场状态那一格写着「样本数据 · 不是真的」。
+要加别的情况，改 `scripts/make-sample-data.py`。看完记得换回 `scripts/dev-api.sh`；app 里的数据有缓存，
+换回去以后下拉刷新一下。
+
+改完代码跑：
+
+```bash
+npm test
+npx tsc --noEmit
+npx expo lint
+npx expo-doctor
+```
+
+### 测试
+
+`npm test` 跑 `test/` 下的 6 个文件、73 个用例，一两秒跑完，不联网、不需要模拟器：
+
+| 文件 | 测什么 |
+|---|---|
+| `format.test.ts` | 价格、涨跌幅、PE、价值区区间的写法；涨跌和状态的颜色；扫描时间；公司名的大小写整理 |
+| `chart-theme.test.ts` | 金额缩写；配色按顺序取；三种图的配置（一条 y 轴、圆角、刻度单位、提示框）；利润瀑布每根柱子占的区间 |
+| `api.test.ts` | 请求的地址、头、body；服务器报错怎么读；连不上和超时分开说；计时器清理 |
+| `lists.test.ts` | 拖动排序后的本机顺序；动态按日期分段；只有年度数据的公司自动改要年度 |
+| `small.test.ts` | 价值区横条上圆点的位置和颜色；字母方块；点通知只跳两种地址；本机存的登录信息坏了当没登录 |
+| `components.test.tsx` | 图标（没登录 / 取图 / 取不到换字母方块）、状态标签、按钮、占位页 |
+
+为了能测，把几段算法从页面里拎成了单独的函数（`zoneBarPosition`、`reorderRows`、`groupByDate`、
+`parseSession` 等），行为没变。页面本身（整屏的渲染、导航、拖动手势）没有自动测试，靠模拟器里看。
+`test/setup.js` 里给 AsyncStorage 和推送模块放了替身。
+
+## 账号
+
+两种进门方式并存：
+
+- **自己用**：服务器上 `python -m app.mobile_store add-user 名字 --owner` 发 token，app 里选「用 token」。
+- **给别人用**：`python -m app.mobile_store add-invite 备注` 发一个邀请码（一次性，30 天有效），
+  对方在 app 里注册、自己设用户名和密码。
+
+每个人的名单和价值区互相看不到。价值区默认显示你在 `watchlist.toml` 里的区间，每个人可以逐只改成
+自己的，改了以后状态标签按他的区间算；服务器设 `MOBILE_PUBLIC_DEFAULT_ZONES=0` 后别人看不到你的。
+
+没有找回密码（忘了只能管理员 `set-password` 重设），所以注册只开邀请码。
+
+## 别的用户加的票
+
+用户可以加默认名单以外的票。两边都配好之后（服务器 `MOBILE_SCANNER_KEY`，scanner
+`SCAN_EXTRA_TICKERS_URL` 和 `SCAN_EXTRA_TICKERS_KEY`），下一次扫描就会带上它们。这些票没有默认
+价值区，没有申报和内部人摘要（内部人明细、增发、财务图表照常能看，那些是直接查 SEC 的）。
+
+## 财务图表
+
+图表用 ECharts，通过 `@wuba/react-native-echarts` 画：手机上走 SVG（react-native-svg），网页上直接用
+ECharts 本体。页面只和 `src/components/chart.tsx` 打交道，要换渲染方式只改那一个文件。
+
+- 数据和网页端同一份缓存、同一套口径。分部营收和内部人第一次要逐份解析申报，10–60 秒。
+- 一张图只有一条纵轴：金额和比率分成两张图。
+- 配色是按固定顺序排的 8 个分类色（深浅模式各一组），已用脚本对着卡片底色验过色盲可分辨；
+  系列只按顺序取色，超出的并进「其他」。说明在 `src/lib/chart-theme.ts` 文件头。
+- 每张图右上角可以切成表格：图上的提示框只是补充，每个数都要能不靠点按读到。
+- 只有年度数据的公司（TSM、ASML 这类外国发行人）自动按年度显示。
+- 利润瀑布的算法在服务器上，和网页端 `dashboard.js` 的 `wfItems` 各写了一份；后端测试里拿 node
+  跑网页端那份逐项对拍，谁改了口径另一边没跟上会红。网页端「营业外损益按 XBRL 组件拆解」那层没做。
+
+### 拆股口径（0004）
+
+原来的问题：同一期取「最后一次申报的值」，而拆股后的申报只重述它自己列报的那几期（年报三年、
+季报去年同季），更早的期间永远停在拆股前的口径。NVDA 年度 EPS 曾是 Jan '22 $3.85 紧挨着
+Jan '23 $0.17。查了 25 家，拆过股的 17 家都有这个问题。
+
+修法：不另找数据源，从申报自己的重述痕迹里找拆股 —— 同一期在先后两份申报里的加权股数差了一个
+整倍数，就是这两份申报之间拆过股；第一份出现新口径的申报日就是分界，最新申报早于它的期间
+换算过来。换算在季度推导之前做，所以原来因为口径混用被丢掉的财年末季 EPS 也回来了。
+
+在约 80 家公司的真实数据上核过：
+- 拆股（NVDA、AAPL、AMZN、TSLA 等）、合股（GE 8 合 1、花旗 10 合 1）、同比例拆两次（ISRG、ANET）、
+  外国发行人（NVO、丰田、索尼）都认出来，比例和年份与实际一致。
+- 分拆子公司（IBM、PFE、DIS、MMM）、SPAC 合并（SOFI、RKLB）、会计差错更正（富国银行）不会被误认。
+- 没拆过股的公司，输出和修之前逐字节相同；金额类科目一律不动。
+
+没处理的：
+- Visa 2015 年 1 拆 4 认不出来 —— 它的 EPS 和股数按股份类别分开报，SEC 的汇总接口里没有。
+- 比例不整的追溯重述不碰（SIRI 2024 年并购换股是 0.0931 倍），维持原样。
+- 10% 这类小比例送股不碰（低于 1.2 倍的一律当普通重述）。
+- 拆股后一年内上市还不满一年的公司，可能要到第二年才认得出来。
+
+注意：估值管道读的也是这份数据，历史 EPS 和股本会跟着变成最新口径。估值带（`pe_band.py`）
+用的是它自己的拆股归一，不受影响。
+
+## 推送
+
+每来一份新扫描，服务器按用户比出新发生的事，一个用户一份扫描只推一条。发出去 15 分钟后再向 Expo
+查一次回执，确认真的交到了手机上；查出设备已失效的会删掉。规则和类别见 patch 带的
+`docs/mobile-api.md`「推送」一节。
+
+**静音时段**在「设置 → 通知」里开：填开始和结束时间（可以跨午夜，默认 22:00–07:30），按这台设备
+的时区算。这段时间里有事要推就先攒着，结束后合成一条推出来 —— 尾盘扫描落在布里斯班早上
+6–7 点，设到 07:30 就是起床后看一条。静音对这个账号的所有设备生效。
+
+推送在 Expo Go 里用不了，要打开发版，步骤在 [docs/上架前清单.md](docs/上架前清单.md) 第二节。
+通知内容（股票代码和事件标题）会经过 Expo 的服务器。
+
+## 验证到哪一步
+
+做过的：
+
+- 后端 13 张 patch 在全新 clone 上整串打上，1280 个测试全过；scanner 的 2 张同样，864 个全过。
+- 「用户自己加的票也有数」两头真的跑过（12/03）：真实的 scanner 跑了一次，PLTR 拿到内部人买入、SHOP 拿到一条
+  申报；真实的 PE 表跑了一次，PLTR / SHOP / APP 单独存了一份，app 接口里三只都有 PE。
+- 安卓自动化测试 `scripts/sim/android-smoke.py` 9 步全过（12/03），包括系统时间选择器和拖动排序。
+- app 的类型检查、lint、`expo-doctor` 20 项都过；iOS 和安卓的 JS 包都能打出来。
+- 每个页面都在浏览器的网页版里点过，接的是本机后端和真实的 SEC 数据：登录三种方式、注册、
+  改密码、删号、自选、卡片、改价值区、编辑名单、内部人明细、增发、财务图表（NVDA / SOFI / COIN /
+  TSM 四种情况）、利润瀑布、客户集中度、通知开关、静音时段、深色模式。
+- 「别的用户加的票」两头真的联调过：本机后端发名单，真跑了一次 scanner，app 里新加的票有了数据，
+  scanner 的报告里没有它们。
+- 推送的服务器这一半：假发送函数下的用例；用真实扫描数据的副本跑过完整一轮；用不存在的 token 和
+  回执 id 打过真实的 Expo 接口，返回的处理是对的。
+
+- iPhone 17 Pro 模拟器（iOS 26.0，Expo Go）：登录后用深链接把自选、个股卡片、财务图表、内部人
+  明细、动态、设置、编辑名单逐页打开截图，浅色和深色都看过。原生 tab 栏、安全区留白、图表的 SVG
+  渲染、token 存取都正常。发现并改了两处：返回键上显示路由组名「(tabs)」（改成只留箭头）、
+  设置页一行文字在词中间折行。
+
+- app 图标和启动画面：在一份临时拷贝里跑过 `expo prebuild`，安卓各密度的图标、单色图标、深浅两版启动图，
+  iOS 的分层图标和启动图都生成出来了，两边的 app 名都是 TickerWing；iOS 的图标另用 Xcode 的 `actool` 编译通过、用 Icon Composer 的
+  `ictool` 渲染出来看过。**没在装好的 app 上看过**：Expo Go 里显示的是 Expo Go 自己的图标和启动画面，
+  要打开发版或正式版才看得到。
+- app 的单元测试 73 个全过（`npm test`）。写测试时查出利润瀑布在亏损公司上画错（负数的柱子全朝右），已修，
+  用 RKLB 在网页版里看过。
+- 拖动排序：网页版里用模拟的指针事件实测过（按住、拖动、松手 → 顺序变了、存到了服务器、
+  没有误触发点击）。图标：本机后端真去上游取了 22 只票，整理后的方图在网页和模拟器里都看过。
+
+- 拖动排序在 iPhone 模拟器里由作者本人用鼠标长按拖动试过（12/03），正常。
+- 安卓模拟器（Pixel 8、Android 15、Expo Go，12/03）用 `adb` 实际操作过一遍：token 登录（键盘输入）、
+  自选、点进个股、上下滚动、改价值区（数字键盘输入、保存、恢复默认）、财务图表滚到底、动态、设置、
+  编辑名单里加票（查到公司名）、长按拖动排序（顺序存到了服务器）、拖到屏幕底部时列表自动滚动、
+  深色模式。发现并改了两处：选中的 tab 图标是白的、压在浅色指示条上看不见；tab 页往上滚时文字
+  钻到状态栏底下。
+
+没做过的：
+
+- **iPhone 模拟器里没点击、没滚动、没打字**（拖动排序除外）。命令行只能启动、截图、开链接。
+  安卓上这些都试过，iOS 上滚动到底时 tab 栏的遮挡、键盘遮挡（只看过登录页）没试。
+- **真机没跑过。** 震动反馈只有真机有。
+- 静音时段的时间选择器：安卓上点过（弹出系统对话框、确定、关闭），网页版是手打的输入框；
+  **iPhone 上那个紧凑按钮没看过**（在设置页下半屏，模拟器里滚不到）。
+- Expo 的 4 个补丁版本（expo 58.1.1 等）没升：这台电脑的 npm 设了「发布不到一天的包不装」，
+  升级时被拦下，没有绕过。过一两天跑 `npx expo install --fix` 就行。
+- **推送没有在手机上收到过。** 要权限、拿 token、前台显示、点通知跳转这一半，一行都没在设备上跑过。
+- 没连过线上服务器；Caddy 那处改动没在线上试过。
+- 界面上平时见不到的状态，用样本数据（`scripts/dev-api.sh sample`）在网页版里逐个看过，NVDA 那页另在
+  iPhone 模拟器里看过：申报（三种轻重、长摘要、取不到）、内部人买入（多人、单人没有成交价）、PE 表
+  （普通、剔一次性、亏损、ETF、不在表里）、财报和除息日、状态变化和跌破 20 日线、默认价值区作废、
+  取数失败、加票时公司表里查不到。改了四处：估值和内部人卡片的标签折行、取数失败的票在个股页没有提示、
+  动态里还没到的日期没说是几天后、加票输入框不自动转大写。
+- 真实数据仍是一份手动扫描的报告：没有申报和内部人摘要、没有 PE 分位表，卡片上这几块在真实数据下只见过
+  「没有」的样子；动态里的状态变化没有真实的「上一次」可比。
+- 加票时「SEC 的表里查不到」那条提示，只有后端测试覆盖，界面上没碰到过（试的 SPY 查得到）。

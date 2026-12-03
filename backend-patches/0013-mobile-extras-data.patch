@@ -1,0 +1,546 @@
+diff --git a/app/mobile_service.py b/app/mobile_service.py
+index 513c995..75e7c73 100644
+--- a/app/mobile_service.py
++++ b/app/mobile_service.py
+@@ -171,6 +171,30 @@ def company_name(ticker: str) -> str | None:
+     return (entry or {}).get("title") or None
+ 
+ 
++def merge_pe(main: dict | None, extra: dict | None) -> dict | None:
++    """主表 + 手机用户自己加的票的那份 -> 一张表。同一个代码两边都有时以主表为准；
++    并进来的行各自带上那份文件的日期（两份不一定是同一天算的）。"""
++    if not extra:
++        return main
++    have = {r.get("ticker") for r in (main or {}).get("rows", [])}
++    added = [{**r, "asof": extra.get("asof")} for r in extra.get("rows", [])
++             if r.get("ticker") not in have]
++    if not main:
++        return {"asof": extra.get("asof"), "rows": added}
++    return {**main, "rows": list(main.get("rows", [])) + added}
++
++
++# 网页上那句「不在 watchlist PE 表里」是给看得到那张表的人说的；手机上的用户不知道有这张表
++PE_NOT_YET = "还没算过这只票的 PE。PE 每周更新一次，新加的票要等下一次。"
++
++
++def valuation(pe: dict | None, ticker: str) -> dict | None:
++    v = tc.valuation_from(pe, ticker)
++    if v and v.get("missing") == tc.NOT_IN_TABLE:
++        return {**v, "missing": PE_NOT_YET}
++    return v
++
++
+ class Shared:
+     """和用户无关的输入：scanner 配置、最近一份扫描、PE 批量表。各读一次，
+     推送轮询时多个用户共用一份。"""
+@@ -185,7 +209,8 @@ class Shared:
+                         for key in ("extra_results", "results")
+                         for r in (self.scan or {}).get(key) or []}
+         f = pe_rank_service.latest_file(pe_dir)
+-        self.pe = tc._read_json(f) if f else None
++        x = pe_rank_service.latest_extra_file(pe_dir)
++        self.pe = merge_pe(tc._read_json(f) if f else None, tc._read_json(x) if x else None)
+ 
+ 
+ class _Ctx:
+@@ -223,7 +248,7 @@ class _Ctx:
+         state = (user_state(res.get("state"), res.get("prev_state"), close, zone,
+                             self.near_pct(ticker)) if res else None)
+         pos = zone_pos(close, zone)
+-        v = tc.valuation_from(self.pe, ticker)
++        v = valuation(self.pe, ticker)
+         has_pe = bool(v) and not v.get("missing")
+         return {
+             "ticker": ticker,
+@@ -355,8 +380,10 @@ def feed_items(ctx: _Ctx) -> list[dict]:
+ def card(ctx: _Ctx, ticker: str) -> dict:
+     res = ctx.results.get(ticker)
+     tech = (res or {}).get("tech") or {}
+-    s = tc.scanner_block(ticker, ctx.sdir) if res else None
+-    v = tc.valuation_from(ctx.pe, ticker)
++    # 申报和内部人直接从这只票的结果里取：手机用户自己加的票在 extra_results 里，
++    # scanner_block 只认主名单的 results
++    ev = tc.events_block(res) if res else {}
++    v = valuation(ctx.pe, ticker)
+     return {
+         "ticker": ticker,
+         "scan": _scan_meta(ctx.scan),
+@@ -368,11 +395,10 @@ def card(ctx: _Ctx, ticker: str) -> dict:
+         "tech": ({k: tech.get(k) for k in ("sma20", "sma200", "vs_sma20_pct", "vs_sma200_pct",
+                                             "from_52w_high_pct")} if res else None),
+         "valuation": v,
+-        "events": (s or {}).get("events") or [],
+-        "events_error": (s or {}).get("events_error"),
+-        "insider": (s or {}).get("insider"),
+-        # 额外的票不在 scanner_block 认的 results 里，成交量分布直接从它的行情块里取
+-        "vp": (s or {}).get("vp") or tc._vp(tech.get("vp")),
++        "events": ev.get("events") or [],
++        "events_error": ev.get("events_error"),
++        "insider": ev.get("insider"),
++        "vp": tc._vp(tech.get("vp")),
+     }
+ 
+ 
+diff --git a/app/pe_rank_service.py b/app/pe_rank_service.py
+index 46bef22..638eb0a 100644
+--- a/app/pe_rank_service.py
++++ b/app/pe_rank_service.py
+@@ -37,6 +37,16 @@ _state: dict = {"status": "idle"}
+ _bg_tasks: set = set()
+ 
+ 
++EXTRA_RESULT = re.compile(r"^pe_rank_extra_\d{4}-\d{2}-\d{2}\.json$")
++
++
++def latest_extra_file(out_dir: Path | None = None) -> Path | None:
++    """手机用户自己加的票的那份（pe_rank.extra_stem）。网页不读它，只有手机接口读。"""
++    d = out_dir or OUT_DIR
++    files = sorted(p for p in d.glob("pe_rank_extra_*.json") if EXTRA_RESULT.match(p.name))
++    return files[-1] if files else None
++
++
+ def latest_file(out_dir: Path | None = None) -> Path | None:
+     """文件名即日期，字典序 = 时间序；临时文件（.pe_rank_*.tmp）与 md/csv 不算。"""
+     d = out_dir or OUT_DIR
+diff --git a/app/ticker_card_service.py b/app/ticker_card_service.py
+index e5b1c24..2fd9e99 100644
+--- a/app/ticker_card_service.py
++++ b/app/ticker_card_service.py
+@@ -74,13 +74,16 @@ def valuation_block(ticker: str, out_dir: Path | None = None) -> dict | None:
+     return valuation_from(_read_json(f) if f else None, ticker)
+ 
+ 
++NOT_IN_TABLE = "不在 watchlist PE 表里"
++
++
+ def valuation_from(d: dict | None, ticker: str) -> dict | None:
+     """已读进来的 PE 批量表 -> 这只票的估值块 (手机接口一次读表、逐票取行)。"""
+     if not d:
+         return None
+     row = next((r for r in d.get("rows", []) if r.get("ticker") == ticker), None)
+     if row is None:
+-        return {"asof": d.get("asof"), "missing": "不在 watchlist PE 表里"}
++        return {"asof": d.get("asof"), "missing": NOT_IN_TABLE}
+     if row.get("skip"):
+         return {"asof": d.get("asof"), "missing": row["skip"]}
+     g = row.get("gaap") or {}
+@@ -94,7 +97,9 @@ def valuation_from(d: dict | None, ticker: str) -> dict | None:
+     else:
+         ttm_pe, r10, r3 = g.get("pe"), g.get("r10"), g.get("r3")
+     return {
+-        "asof": d.get("asof"), "px_date": row.get("px_date"), "close": row.get("close"),
++        # 行自己带 asof 的是从另一份文件并进来的（手机用户加的票），日期可能和主表不同
++        "asof": row.get("asof") or d.get("asof"),
++        "px_date": row.get("px_date"), "close": row.get("close"),
+         "ttm_pe": ttm_pe,
+         "ttm_clean": bool(one),
+         "ttm_loss": bool(one) and ttm_pe is None,
+@@ -144,8 +149,6 @@ def scanner_block(ticker: str, scanner_dir: Path | None = None) -> dict | None:
+         return {"generated_et": d.get("generated_et"), "mode": d.get("mode"),
+                 "missing": "不在 scanner 的 watchlist 里"}
+     tech = r.get("tech") or {}
+-    k8 = r.get("8k") or {}
+-    ins = (r.get("insider") or {}).get("summary") or {}
+     return {
+         "generated_et": d.get("generated_et"), "mode": d.get("mode"),
+         "manual": d.get("manual", False),
+@@ -158,6 +161,19 @@ def scanner_block(ticker: str, scanner_dir: Path | None = None) -> dict | None:
+         "zone": _zone(sdir, ticker), "zone_dist_pct": r.get("zone_dist_pct"),
+         "below_floor": bool(r.get("below_floor")),
+         "earnings": r.get("earnings") or None, "exdiv": r.get("exdiv"),
++        **events_block(r),
++        "notes": r.get("notes") or [],
++        "has_ticket": bool(r.get("csp") or r.get("leap") or r.get("spread")),
++        "vp": _vp(tech.get("vp")),
++    }
++
++
++def events_block(r: dict) -> dict:
++    """一条 scanner 结果里的申报和内部人买入 -> 卡片上那两块。主名单的票和手机用户
++    自己加的票 (extra_results) 是同一个形状, 都从这里出。"""
++    k8 = r.get("8k") or {}
++    ins = (r.get("insider") or {}).get("summary") or {}
++    return {
+         "events": [{"tier": e.get("tier"), "mark": TIER_MARK.get(e.get("tier"), ""),
+                     "form": e.get("form"), "filed": e.get("filed"),
+                     "labels": " · ".join(f"{i} {n}".strip() for i, n, _l in e.get("labels", [])),
+@@ -168,9 +184,6 @@ def scanner_block(ticker: str, scanner_dir: Path | None = None) -> dict | None:
+                      "value": ins.get("value"), "avg_price": ins.get("avg_price"),
+                      "cluster": ins.get("cluster"), "window_days": ins.get("window_days")}
+                     if ins.get("n") else None),
+-        "notes": r.get("notes") or [],
+-        "has_ticket": bool(r.get("csp") or r.get("leap") or r.get("spread")),
+-        "vp": _vp(tech.get("vp")),
+     }
+ 
+ 
+diff --git a/docs/mobile-api.md b/docs/mobile-api.md
+index e9ef01e..a3f6875 100644
+--- a/docs/mobile-api.md
++++ b/docs/mobile-api.md
+@@ -99,13 +99,22 @@ python -m app.mobile_store list-users
+    自己名单里、默认名单以外的代码（看的人多的在前，最多 200 个），只有代码，没有是谁加的。
+ 2. watchlist-scanner 那边配 `SCAN_EXTRA_TICKERS_URL`（这个接口的完整地址）和
+    `SCAN_EXTRA_TICKERS_KEY`（同一串），每次扫描前来取，给这些票各算一份轻量结果
+-   （只有价格、状态、财报日、成交量分布；不拉期权链，不查 8-K 和内部人），写进
+-   `latest-*.json` 的 `extra_results`。它们不进 scanner 的邮件报告。
++   （价格、状态、财报日、成交量分布；不拉期权链），写进 `latest-*.json` 的 `extra_results`。
++   名单最前面的 40 只另外查近 7 天的申报和内部人买入，形状和主名单的一样。
++   它们不进 scanner 的邮件报告。
+ 3. 这边读扫描结果时把 `extra_results` 并进来（同一个代码以主名单的为准），所以加了这只票的
+-   用户在自选、卡片、动态里都能看到它；价值区由用户自己填。
++   用户在自选、卡片、动态里都能看到它；价值区由用户自己填。卡片上的申报和内部人直接从这只票的
++   结果里取（`ticker_card_service.events_block`，主名单和额外的票同一段代码）。
+ 
+ 新加的票要等下一次扫描才有数据。两边任何一边没配，一切照旧，只是这些票一直是空行。
+ 
++**PE 分位** 是另一条线：`valuation/pe_rank.py` 跑完主表之后，接着给这些票算（直接读用户库，
++不走上面的接口；最多 80 只，看的人多的在前），结果单独写 `reports/pe_rank/pe_rank_extra_日期.json`。
++主表 `pe_rank_日期.json` 不变 —— 那是网页 `/watchlist.html` 那张，别人加的票不出现在上面。
++手机接口读的时候把两份并起来（`mobile_service.merge_pe`，同一个代码以主表为准）。
++`--no-extras` 关掉；`--tickers` 的手工跑法不带。ETF 在这份里是一条「取不到」的说明。
++PE 每周更新一次，所以新加的票在下一次跑表之前显示「还没算过这只票的 PE」。
++
+ ## 标的图标
+ 
+ 代码在 `app/mobile_logo.py`。app 不直接去图标站取，都找这个接口要：
+@@ -219,3 +228,5 @@ handle {
+ - 没有邮箱验证和找回密码。
+ - 限流的计数在进程内存里：单进程部署没问题，多进程要换成共享存储。
+ - 图标的默认上游没有授权条款，图的质量也参差（个别 ETF 给的是发行商的标志）。
++- 额外的票多了以后跑表会变慢：PE 每只约 10 秒（上限 80 只），申报和内部人第一次要翻一年的
++  Form 4（上限 40 只）。超出上限的票没有这几项，不会报错。
+diff --git a/tests/test_mobile_extras.py b/tests/test_mobile_extras.py
+new file mode 100644
+index 0000000..edcba4c
+--- /dev/null
++++ b/tests/test_mobile_extras.py
+@@ -0,0 +1,246 @@
++# -*- coding: utf-8 -*-
++"""手机用户自己加的、默认名单以外的票：PE 单独算一份、卡片上也有申报和内部人买入。"""
++import json
++
++from app import mobile_service as ms
++from app import mobile_store as store
++from app import pe_rank_service as ps
++from app import ticker_card_service as tc
++from tests.test_mobile_service import _row, env  # noqa: F401 —— fixture
++from valuation import pe_rank as pr
++
++WL = '[tickers]\nAAA = { kind = "stock" }\nQQQ = { kind = "etf" }\n'
++
++
++def _users(monkeypatch, tmp_path, lists):
++    """建几个用户，各有一份自己的名单。"""
++    monkeypatch.setenv("MOBILE_DB", str(tmp_path / "m.db"))
++    for i, tickers in enumerate(lists):
++        uid, _token = store.add_user(f"u{i}")
++        store.set_watchlist(uid, tickers)
++
++
++def _run(monkeypatch, tmp_path, *argv, capsys=None):
++    """main() 走真实写文件路径，联网的 collect 换成假的：记下算了哪些票。"""
++    seen = []
++
++    def collect(t, kind, email):
++        seen.append((t, kind))
++        if kind in pr.SKIP_KINDS:
++            return {"ticker": t, "kind": kind, "skip": pr.ETF_SKIP}
++        if t == "BAD":
++            return {"ticker": t, "skip": "SEC 没有这个代码"}          # 额外的票里混进了 ETF / 写错的代码
++        return {"ticker": t, "notes": [], "close": 10.0, "px_date": "2026-12-02",
++                "gaap": {"err": "x"}, "op": {"err": "x"}, "fwd": {}, "yh": {}, "fy_labels": None}
++
++    monkeypatch.setattr(pr, "collect", collect)
++    monkeypatch.setattr(pr, "render", lambda rows, asof, intraday=False: ("", []))
++    monkeypatch.setattr(pr, "csv_rows", lambda rows: [{"ticker": r["ticker"]} for r in rows])
++    monkeypatch.setattr(pr, "contact_email", lambda: "test@example.com")
++    monkeypatch.setattr(pr, "us_market_open", lambda: False)
++    wl = tmp_path / "watchlist.toml"
++    wl.write_text(WL, encoding="utf-8")
++    out = tmp_path / "out"
++    monkeypatch.setattr("sys.argv", ["pe_rank.py", "--out-dir", str(out), "--watchlist", str(wl), *argv])
++    pr.main()
++    return out, seen
++
++
++# --------------------------------------------------------------------------
++# 哪些票算「额外的」
++# --------------------------------------------------------------------------
++
++def test_no_user_db_means_no_extras(monkeypatch, tmp_path):
++    monkeypatch.setenv("MOBILE_DB", str(tmp_path / "nope.db"))
++    assert pr.extra_tickers(["AAA"]) == []
++    assert not (tmp_path / "nope.db").exists()                 # 只是问一下，不能顺手把库建出来
++
++
++def test_extras_are_what_users_added_beyond_the_list(monkeypatch, tmp_path):
++    _users(monkeypatch, tmp_path, [["AAA", "PLTR", "SHOP"], ["PLTR", "NET"], ["PLTR", "SHOP"]])
++    # 看的人多的在前；默认名单里已有的不算
++    assert pr.extra_tickers(["AAA", "QQQ"]) == ["PLTR", "SHOP", "NET"]
++    assert pr.extra_tickers(["aaa"]) == ["PLTR", "SHOP", "NET"]              # 票单里大小写不敏感
++    assert pr.extra_tickers(["AAA"], limit=2) == ["PLTR", "SHOP"]
++    assert pr.extra_tickers(["AAA", "PLTR", "SHOP", "NET"]) == []
++
++
++def test_reading_the_user_list_can_never_break_the_main_table(monkeypatch, tmp_path, capsys):
++    _users(monkeypatch, tmp_path, [["PLTR"]])
++
++    def boom(limit, **kw):
++        raise RuntimeError("库坏了")
++    monkeypatch.setattr(store, "watched_tickers", boom)
++    assert pr.extra_tickers(["AAA"]) == []
++    assert "这次不算额外的票" in capsys.readouterr().err
++
++
++# --------------------------------------------------------------------------
++# 跑表：主表不变，额外的票单独一个文件
++# --------------------------------------------------------------------------
++
++def test_main_writes_extras_to_their_own_file(monkeypatch, tmp_path, capsys):
++    _users(monkeypatch, tmp_path, [["AAA", "PLTR", "BAD"], ["PLTR"]])
++    out, seen = _run(monkeypatch, tmp_path)
++    # 先算完主表，再算额外的；额外的一律当个股算
++    assert seen == [("AAA", "stock"), ("QQQ", "etf"), ("PLTR", "stock"), ("BAD", "stock")]
++
++    main = json.loads(ps.latest_file(out).read_text(encoding="utf-8"))
++    assert [r["ticker"] for r in main["rows"]] == ["AAA", "QQQ"]            # 网页那张表里没有别人加的票
++
++    extra_path = ps.latest_extra_file(out)
++    assert extra_path is not None and extra_path.name.startswith("pe_rank_extra_")
++    extra = json.loads(extra_path.read_text(encoding="utf-8"))
++    assert [r["ticker"] for r in extra["rows"]] == ["PLTR", "BAD"]
++    assert extra["rows"][1]["skip"] == "SEC 没有这个代码"
++
++    # 进度行的总数把额外的票也算上（网页的进度条靠它）
++    err = capsys.readouterr().err
++    assert "[1/4] AAA" in err and "[3/4] PLTR" in err and "[4/4] BAD" in err
++
++
++def test_no_extra_file_when_nothing_extra_or_switched_off(monkeypatch, tmp_path):
++    _users(monkeypatch, tmp_path, [["AAA"]])                    # 只有默认名单里的票
++    out, seen = _run(monkeypatch, tmp_path)
++    assert [t for t, _ in seen] == ["AAA", "QQQ"] and ps.latest_extra_file(out) is None
++
++    uid, _token = store.add_user("later")                      # 又来一个人，加了名单以外的票
++    store.set_watchlist(uid, ["PLTR"])
++    out, seen = _run(monkeypatch, tmp_path, "--no-extras")
++    assert "PLTR" not in [t for t, _ in seen] and ps.latest_extra_file(out) is None
++
++    out, seen = _run(monkeypatch, tmp_path, "--tickers", "AAA")       # 手工只跑几只：不带额外的
++    assert [t for t, _ in seen] == ["AAA"] and ps.latest_extra_file(out) is None
++
++
++def test_extra_file_is_invisible_to_the_web_table(tmp_path):
++    (tmp_path / "pe_rank_2026-12-01.json").write_text("{}", encoding="utf-8")
++    (tmp_path / "pe_rank_extra_2026-12-03.json").write_text("{}", encoding="utf-8")
++    (tmp_path / "pe_rank_extra_2026-12-02.json").write_text("{}", encoding="utf-8")
++    (tmp_path / "pe_rank_extra_notadate.json").write_text("{}", encoding="utf-8")
++    assert ps.latest_file(tmp_path).name == "pe_rank_2026-12-01.json"       # 日期更新的 extra 不会顶替主表
++    assert ps.latest_extra_file(tmp_path).name == "pe_rank_extra_2026-12-03.json"
++    assert ps.latest_extra_file(tmp_path / "missing") is None
++
++
++# --------------------------------------------------------------------------
++# 两份并成一张
++# --------------------------------------------------------------------------
++
++def test_merge_pe():
++    main = {"asof": "2026-12-01", "rows": [{"ticker": "AAA", "gaap": {"pe": 30.0}}]}
++    extra = {"asof": "2026-12-03", "rows": [{"ticker": "PLTR", "gaap": {"pe": 200.0}},
++                                            {"ticker": "AAA", "gaap": {"pe": 1.0}}]}
++    merged = ms.merge_pe(main, extra)
++    assert [r["ticker"] for r in merged["rows"]] == ["AAA", "PLTR"]
++    assert merged["rows"][0]["gaap"]["pe"] == 30.0                           # 两边都有：主表为准
++    assert merged["asof"] == "2026-12-01" and merged["rows"][1]["asof"] == "2026-12-03"
++    assert main["rows"] == [{"ticker": "AAA", "gaap": {"pe": 30.0}}]         # 没改原来那份
++
++    assert ms.merge_pe(main, None) is main and ms.merge_pe(None, None) is None
++    only = ms.merge_pe(None, extra)
++    assert only["asof"] == "2026-12-03" and len(only["rows"]) == 2
++    # 并进来的行用自己的日期
++    assert tc.valuation_from(merged, "PLTR")["asof"] == "2026-12-03"
++    assert tc.valuation_from(merged, "AAA")["asof"] == "2026-12-01"
++
++
++# --------------------------------------------------------------------------
++# 手机接口
++# --------------------------------------------------------------------------
++
++EXTRA_PE = {"asof": "2026-12-03", "rows": [
++    {"ticker": "PLTR", "close": 150.0, "px_date": "2026-12-02",
++     "gaap": {"pe": 210.0, "r10": 60.0, "r3": 55.0},
++     "fwd": {"fy1_pe": 150.0, "fy2_pe": 110.0}, "fy_labels": ["FY2026", "FY2027"]},
++    # 同一个代码主表里也有：不能盖掉主表的数
++    {"ticker": "AAA", "gaap": {"pe": 1.0, "r10": 1.0, "r3": 1.0}, "fwd": {}}]}
++
++PLTR_SCAN = {
++    "symbol": "PLTR", "state": "PULLBACK", "prev_state": "UPTREND", "extra": True, "error": None,
++    "earnings": "", "notes": [],
++    "tech": {"close": 150.0, "as_of": "2026-11-27", "change_pct": -2.0, "sma20": 160.0,
++             "sma200": 120.0, "vs_sma20_pct": -6.2, "vs_sma200_pct": 25.0,
++             "from_52w_high_pct": -20.0},
++    "8k": {"events": [{"form": "8-K", "filed": "2026-11-25", "tier": "important",
++                       "labels": [["5.02", "高管/董事变动", "important"]],
++                       "snippet": "首席运营官离任", "url": "https://www.sec.gov/x"}]},
++    "insider": {"summary": {"window_days": 30, "n": 2, "n_buyers": 2, "value": 1_500_000.0,
++                            "avg_price": 148.0, "cluster": True},
++                "buys": [{"secret": "不该出现"}]},
++    "csp": {"why": "不该出现"}}
++
++
++def _add_extra_scan(sdir, *results):
++    path = sdir / "reports" / "latest-close.json"
++    scan = json.loads(path.read_text(encoding="utf-8"))
++    scan["extra_results"] = list(results)
++    path.write_text(json.dumps(scan), encoding="utf-8")
++
++
++def test_added_ticker_gets_pe_once_the_extra_table_exists(env):
++    client, login, sdir = env
++    h = login("carol")
++    client.put("/api/m/me/watchlist", json={"tickers": ["AAA", "PLTR"]}, headers=h)
++
++    # 还没算过：一句手机用户看得懂的话，不提「watchlist PE 表」
++    card = client.get("/api/m/ticker/PLTR", headers=h).json()
++    assert card["valuation"]["missing"] == ms.PE_NOT_YET
++    assert "watchlist" not in card["valuation"]["missing"]
++    assert _row(client.get("/api/m/me/watchlist", headers=h).json(), "PLTR")["pe"] is None
++    # 网页那边的卡片用的还是原来那句
++    assert tc.valuation_from({"asof": "x", "rows": []}, "PLTR")["missing"] == tc.NOT_IN_TABLE
++
++    (ps.OUT_DIR / "pe_rank_extra_2026-12-03.json").write_text(json.dumps(EXTRA_PE), encoding="utf-8")
++    card = client.get("/api/m/ticker/PLTR", headers=h).json()
++    v = card["valuation"]
++    assert v["ttm_pe"] == 210.0 and v["r10"] == 60.0 and v["fy2_pe"] == 110.0
++    assert v["asof"] == "2026-12-03" and v["px_date"] == "2026-12-02"
++    rows = client.get("/api/m/me/watchlist", headers=h).json()
++    assert _row(rows, "PLTR")["pe"] == {"ttm_pe": 210.0, "r10": 60.0, "fy2_pe": 110.0,
++                                        "asof": "2026-12-03"}
++    assert _row(rows, "AAA")["pe"]["ttm_pe"] == 30.0                         # 主表的数没被盖掉
++
++
++def test_added_ticker_card_shows_filings_and_insider_buys(env):
++    client, login, sdir = env
++    _add_extra_scan(sdir, PLTR_SCAN)
++    h = login("carol")
++    client.put("/api/m/me/watchlist", json={"tickers": ["AAA", "PLTR"]}, headers=h)
++
++    card = client.get("/api/m/ticker/PLTR", headers=h).json()
++    assert card["events"] == [{"tier": "important", "mark": "🟠", "form": "8-K",
++                               "filed": "2026-11-25", "labels": "5.02 高管/董事变动",
++                               "snippet": "首席运营官离任", "url": "https://www.sec.gov/x"}]
++    assert card["events_error"] is None
++    assert card["insider"] == {"n": 2, "n_buyers": 2, "value": 1_500_000.0, "avg_price": 148.0,
++                               "cluster": True, "window_days": 30}
++    assert "不该出现" not in json.dumps(card, ensure_ascii=False)             # 逐笔买入、期权票照样不往外给
++
++    # 动态里也有
++    kinds = {(i["ticker"], i["kind"]) for i in client.get("/api/m/feed", headers=h).json()["items"]}
++    assert ("PLTR", "filing") in kinds and ("PLTR", "insider") in kinds
++
++
++def test_added_ticker_with_failed_filing_lookup_says_so(env):
++    client, login, sdir = env
++    _add_extra_scan(sdir, {**PLTR_SCAN, "8k": {"error": "SEC 请求超时"}, "insider": None})
++    h = login("carol")
++    client.put("/api/m/me/watchlist", json={"tickers": ["PLTR"]}, headers=h)
++    card = client.get("/api/m/ticker/PLTR", headers=h).json()
++    assert card["events"] == [] and card["events_error"] == "SEC 请求超时"
++    assert card["insider"] is None
++
++
++def test_default_list_ticker_card_is_unchanged(env):
++    """主名单的票原来走 scanner_block，现在和额外的票走同一个函数：两条路给出的三块必须一样。"""
++    client, login, sdir = env
++    path = sdir / "reports" / "latest-close.json"
++    scan = json.loads(path.read_text(encoding="utf-8"))
++    scan["results"][0].update({"8k": PLTR_SCAN["8k"], "insider": PLTR_SCAN["insider"]})
++    path.write_text(json.dumps(scan), encoding="utf-8")
++    card = client.get("/api/m/ticker/AAA", headers=login("carol")).json()
++    block = tc.scanner_block("AAA", sdir)
++    for key in ("events", "events_error", "insider"):
++        assert card[key] == block[key]
++    assert card["events"][0]["labels"] == "5.02 高管/董事变动"
+diff --git a/valuation/pe_rank.py b/valuation/pe_rank.py
+index 570bb4a..5d07b3d 100644
+--- a/valuation/pe_rank.py
++++ b/valuation/pe_rank.py
+@@ -692,6 +692,31 @@ def payload(rows, notes, asof, generated_at, intraday, watchlist):
+                       "skipped": skipped_line(rows)})
+ 
+ 
++EXTRA_MAX = 80      # 额外的票最多算这么多只：每只约 10 秒，整表刷新限时 30 分钟（pe_rank_service.TIMEOUT）
++
++
++def extra_tickers(known, limit=EXTRA_MAX):
++    """手机 app 的用户自己加的、票单以外的代码（看的人多的在前）。没有用户库就是空。
++
++    这些票的结果单独写一个文件（extra_stem），不进主表：主表是网页 /watchlist.html
++    那张，别人加的票不该出现在上面。读不到名单不能拖垮主表，所以整段兜住。"""
++    try:
++        from app import mobile_store
++        if not mobile_store.db_path().exists():
++            return []
++        have = {str(t).upper() for t in known}
++        names = mobile_store.watched_tickers(limit + len(have))
++        return [t for t in names if t not in have][:limit]
++    except Exception as e:                                  # noqa: BLE001
++        print(f"读不到手机用户的名单，这次不算额外的票：{e}", file=sys.stderr)
++        return []
++
++
++def extra_stem(asof):
++    """额外的票的结果文件名。和主表、--tickers 的部分表都不重名，网页不读。纯函数。"""
++    return f"pe_rank_extra_{asof}"
++
++
+ def out_stem(asof, manual):
+     """结果文件名（不含扩展名）。--tickers 的部分表加 -manual 后缀：网页只认
+     pe_rank_YYYY-MM-DD.json（app/pe_rank_service.RESULT），不加的话部分表会
+@@ -711,6 +736,8 @@ def main():
+     ap.add_argument("--tickers", help="逗号分隔，覆盖票单")
+     ap.add_argument("--watchlist", default=str(DEFAULT_WATCHLIST))
+     ap.add_argument("--out-dir", default=str(OUT_DIR))
++    ap.add_argument("--no-extras", action="store_true",
++                    help="不算手机 app 用户自己加的、票单以外的票")
+     a = ap.parse_args()
+     # Windows 控制台默认 cp1252，打印中文表会 UnicodeEncodeError（文件已写完也会丢终端输出）
+     for s in (sys.stdout, sys.stderr):
+@@ -719,10 +746,13 @@ def main():
+     email = contact_email()
+     intraday = us_market_open()
+     tickers = load_watchlist(a.watchlist, a.tickers)
++    # --tickers 是只看几只的手工跑法，不带额外的票
++    extras = [] if (a.tickers or a.no_extras) else extra_tickers([t for t, _ in tickers])
++    total = len(tickers) + len(extras)
+     rows = []
+     for i, (t, kind) in enumerate(tickers, 1):
+         # 「[i/n] 票」是 app/pe_rank_service.py 解析进度的格式，改这里要同步改那边
+-        print(f"[{i}/{len(tickers)}] {t}", file=sys.stderr, flush=True)
++        print(f"[{i}/{total}] {t}", file=sys.stderr, flush=True)
+         rows.append(collect(t, kind, email))
+ 
+     asof = date.today().isoformat()
+@@ -743,6 +773,21 @@ def main():
+     print(f"已写出 {out / stem}.md / .csv / .json"
+           + ("（--tickers 部分表，网页不读）" if a.tickers else ""), file=sys.stderr)
+ 
++    # 额外的票排在主表写完之后：它们再慢、再出错，主表也已经在盘上了
++    if extras:
++        xrows = []
++        for j, t in enumerate(extras, len(tickers) + 1):
++            print(f"[{j}/{total}] {t}", file=sys.stderr, flush=True)
++            xrows.append(collect(t, "stock", email))     # 不知道是不是 ETF：是的话 collect 自己会回 skip
++        try:
++            _text, xnotes = render(xrows, asof, intraday)
++        except Exception:                                # noqa: BLE001 — 脚注做不出来不影响数
++            xnotes = []
++        write_atomic(out / f"{extra_stem(asof)}.json", json.dumps(
++            payload(xrows, xnotes, asof, gen, intraday, a.watchlist), ensure_ascii=False))
++        print(f"额外的票 {len(xrows)} 只，已写出 {out / extra_stem(asof)}.json（只有手机接口读）",
++              file=sys.stderr)
++
+ 
+ if __name__ == "__main__":
+     main()

@@ -1,0 +1,711 @@
+diff --git a/app/mobile_service.py b/app/mobile_service.py
+index 3972ae8..2b4fc28 100644
+--- a/app/mobile_service.py
++++ b/app/mobile_service.py
+@@ -20,7 +20,14 @@
+     GET    /api/m/insider/{ticker}      内部人交易明细（Form 4，近一年；首次约 10-60 秒）
+     GET    /api/m/offering/{ticker}     最近一次定价增发和 ATM 额度（一句话 + 明细）
+ 
+-登录：请求头 Authorization: Bearer <token>，token 用 `python -m app.mobile_store` 发。
++    POST   /api/m/auth/register         用邀请码注册 {"invite", "username", "password"} -> {"token", "user"}
++    POST   /api/m/auth/login            密码登录 {"username", "password"} -> {"token", "user"}
++    POST   /api/m/auth/logout           作废当前这个 token
++    POST   /api/m/me/password           改密码 {"old", "new"}，别的设备要重新登录
++    POST   /api/m/me/delete             删除账号 {"password"}：这个人的所有数据一并删掉
++
++登录：请求头 Authorization: Bearer <token>。token 要么用 `python -m app.mobile_store` 发，
++要么来自上面的注册 / 密码登录（auth 开头的两个不用带 token）。
+ 站点前面的 Caddy basic_auth 要对 /api/m/* 放行（一个请求只能带一个 Authorization）。
+ 
+ 前面这些只读 scanner 和 PE 批量表已经落盘的文件，不联网；只有最后两个财务接口会去 SEC 取数
+@@ -67,7 +74,8 @@ def current_user(authorization: str | None = Header(default=None)) -> dict:
+     user = store.user_for_token(token.strip()) if scheme.lower() == "bearer" else None
+     if user is None:
+         raise edgar.EdgarError(401, "未登录或 token 无效")
+-    return user
++    # 当前这个 token 留着：退出登录、改密码要知道是哪一个。不会出现在任何返回里
++    return {**user, "token": token.strip()}
+ 
+ 
+ def _defaults_allowed(user: dict) -> bool:
+@@ -374,13 +382,90 @@ class DeviceBody(BaseModel):
+     platform: str
+ 
+ 
++def _public_user(user: dict) -> dict:
++    return {"name": user["name"], "is_owner": user["is_owner"],
++            "has_password": store.has_password(user["id"])}
++
++
+ @router.get("/me")
+ def me(user: dict = Depends(current_user)):
+     ctx = _Ctx(user)
+-    return {"user": {"name": user["name"], "is_owner": user["is_owner"]},
++    return {"user": _public_user(user),
+             "scan": _scan_meta(ctx.scan), "default_zones": ctx.allow_default}
+ 
+ 
++# --------------------------------------------------------------------------
++# 账号：邀请码注册、密码登录、改密码、退出、删号
++# --------------------------------------------------------------------------
++
++class RegisterBody(BaseModel):
++    invite: str
++    username: str
++    password: str
++
++
++class LoginBody(BaseModel):
++    username: str
++    password: str
++
++
++class PasswordBody(BaseModel):
++    old: str
++    new: str
++
++
++class DeleteBody(BaseModel):
++    password: str
++
++
++def _account_error(e: store.AccountError) -> edgar.EdgarError:
++    return edgar.EdgarError(429 if e.locked else 400, str(e))
++
++
++@router.post("/auth/register")
++def register(body: RegisterBody):
++    try:
++        uid, token = store.register(body.invite, body.username, body.password)
++    except store.AccountError as e:
++        raise _account_error(e) from None
++    user = {"id": uid, "name": store.normalize_name(body.username), "is_owner": False}
++    return {"token": token, "user": _public_user(user)}
++
++
++@router.post("/auth/login")
++def login(body: LoginBody):
++    try:
++        user, token = store.login(body.username, body.password)
++    except store.AccountError as e:
++        raise _account_error(e) from None
++    return {"token": token, "user": _public_user(user)}
++
++
++@router.post("/auth/logout")
++def logout(user: dict = Depends(current_user)):
++    store.revoke_token(user["token"])
++    return {"ok": True}
++
++
++@router.post("/me/password")
++def change_password(body: PasswordBody, user: dict = Depends(current_user)):
++    try:
++        store.change_password(user["id"], body.old, body.new, keep_token=user["token"])
++    except store.AccountError as e:
++        raise _account_error(e) from None
++    return {"ok": True}
++
++
++@router.post("/me/delete")
++def delete_account(body: DeleteBody, user: dict = Depends(current_user)):
++    """POST 而不是 DELETE：要带密码，DELETE 带请求体有的代理会丢。"""
++    try:
++        store.delete_account(user["id"], body.password)
++    except store.AccountError as e:
++        raise _account_error(e) from None
++    return {"ok": True}
++
++
+ @router.get("/me/watchlist")
+ async def get_watchlist(user: dict = Depends(current_user)):
+     await _ensure_names()               # 一天最多联网一次；失败只是没有公司名
+diff --git a/app/mobile_store.py b/app/mobile_store.py
+index 573097c..7610f79 100644
+--- a/app/mobile_store.py
++++ b/app/mobile_store.py
+@@ -4,19 +4,27 @@
+ SQLite 一个文件（默认 jobs/mobile/mobile.db，compose 里 jobs 是持久卷）。每张按人的表
+ 都带 user_id —— 现在只有一个用户，以后加人不用改表。
+ 
+-没有注册接口。用户和 token 在服务器上用命令行建：
++两种进门方式：
++  - 服务器上用命令行建用户、发 token（自己用最省事）
++  - 发邀请码，对方在 app 里用邀请码注册、自己设用户名和密码，之后用密码登录
+ 
+     python -m app.mobile_store add-user carol --owner   # 打印一次 token，之后查不回来
+     python -m app.mobile_store new-token carol          # 再发一个（换手机 / 丢了）
++    python -m app.mobile_store set-password carol       # 给命令行建的用户设密码（之后也能用密码登录）
++    python -m app.mobile_store add-invite [备注]      # 发一个邀请码（一次性，30 天内有效）
++    python -m app.mobile_store list-invites
+     python -m app.mobile_store revoke-tokens carol      # 作废这个用户的全部 token，并删掉他的推送设备
+     python -m app.mobile_store list-users
+ 
+-token 只存 SHA-256，库被拿走也登不进来。
++token 和邀请码只存 SHA-256；密码存 scrypt（每人一个随机盐）。库被拿走也登不进来。
+ """
+ from __future__ import annotations
+ 
++import getpass
+ import hashlib
++import hmac
+ import os
++import re
+ import secrets
+ import sqlite3
+ import sys
+@@ -53,6 +61,27 @@ CREATE TABLE IF NOT EXISTS zones (
+     updated TEXT NOT NULL,
+     PRIMARY KEY (user_id, ticker)
+ );
++-- 密码：只有自己注册的、或用命令行 set-password 设过的用户才有这一行
++CREATE TABLE IF NOT EXISTS credentials (
++    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
++    salt    BLOB NOT NULL,
++    hash    BLOB NOT NULL,
++    updated REAL NOT NULL
++);
++-- 邀请码：一次性。used_by 不设外键 —— 用的人后来删号了，这个码也不能复活
++CREATE TABLE IF NOT EXISTS invites (
++    code_hash TEXT PRIMARY KEY,
++    note      TEXT NOT NULL DEFAULT '',
++    created   REAL NOT NULL,
++    used_by   TEXT,
++    used_at   REAL
++);
++-- 密码连错几次就先锁一阵：按用户名记
++CREATE TABLE IF NOT EXISTS login_failures (
++    name  TEXT PRIMARY KEY,
++    count INTEGER NOT NULL,
++    last  REAL NOT NULL
++);
+ -- 推送：一台设备一行。token 是主键 —— 同一台手机换了登录用户，这一行跟着换人
+ CREATE TABLE IF NOT EXISTS devices (
+     token    TEXT PRIMARY KEY,
+@@ -104,6 +133,11 @@ PREF_KEYS = ("state", "filing", "insider", "calendar")
+ # 日历（财报 / 除息）默认不推：它是已知的日程，不是新发生的事
+ PREF_DEFAULTS = {"state": True, "filing": True, "insider": True, "calendar": False}
+ MAX_DEVICES = 10
++INVITE_DAYS = 30
++MAX_FAILURES = 5            # 密码连错这么多次
++LOCK_SECONDS = 15 * 60      # 就锁这么久
++PASSWORD_MIN, PASSWORD_MAX = 8, 200
++_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{2,31}$")
+ SEEN_KEEP_DAYS = 90
+ 
+ 
+@@ -171,6 +205,170 @@ def revoke_tokens(name: str, *, path: Path | None = None) -> int:
+             (name.strip(),)).rowcount
+ 
+ 
++def revoke_token(token: str, *, path: Path | None = None) -> None:
++    """作废这一个 token（退出登录）。"""
++    with connect(path) as con:
++        con.execute("DELETE FROM tokens WHERE token_hash = ?", (_hash(token),))
++
++
++# --------------------------------------------------------------------------
++# 账号：邀请码注册、密码登录
++# --------------------------------------------------------------------------
++
++class AccountError(ValueError):
++    """给用户看的原因；locked=True 表示是连错太多被锁住了。"""
++
++    def __init__(self, msg: str, locked: bool = False):
++        super().__init__(msg)
++        self.locked = locked
++
++
++def _scrypt(password: str, salt: bytes) -> bytes:
++    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
++
++
++def normalize_name(name: str) -> str:
++    """用户名不分大小写：一律存小写。"""
++    return name.strip().lower()
++
++
++def check_new_account(name: str, password: str) -> None:
++    if not _NAME_RE.match(name):
++        raise AccountError("用户名要 3–32 位，只能用字母、数字和 . _ -，以字母或数字开头")
++    check_password(password)
++
++
++def check_password(password: str) -> None:
++    if not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
++        raise AccountError(f"密码要 {PASSWORD_MIN}–{PASSWORD_MAX} 位")
++
++
++def _set_password(con, uid: int, password: str) -> None:
++    salt = secrets.token_bytes(16)
++    con.execute(
++        "INSERT INTO credentials (user_id, salt, hash, updated) VALUES (?, ?, ?, ?) "
++        "ON CONFLICT (user_id) DO UPDATE SET salt = excluded.salt, hash = excluded.hash, "
++        "updated = excluded.updated", (uid, salt, _scrypt(password, salt), time.time()))
++
++
++def _password_ok(con, uid: int, password: str) -> bool:
++    row = con.execute("SELECT salt, hash FROM credentials WHERE user_id = ?", (uid,)).fetchone()
++    if row is None:
++        # 没有这个用户 / 没设过密码也照样算一次：不然从响应快慢就能看出用户名存不存在
++        _scrypt(password, b"\0" * 16)
++        return False
++    return hmac.compare_digest(_scrypt(password, row["salt"]), row["hash"])
++
++
++def add_invite(note: str = "", *, path: Path | None = None) -> str:
++    """发一个邀请码，返回明文（只这一次）。"""
++    code = secrets.token_urlsafe(9)
++    with connect(path) as con:
++        con.execute("INSERT INTO invites (code_hash, note, created) VALUES (?, ?, ?)",
++                    (_hash(code), note.strip(), time.time()))
++    return code
++
++
++def list_invites(*, path: Path | None = None) -> list[dict]:
++    with connect(path) as con:
++        return [dict(r) for r in con.execute(
++            "SELECT note, created, used_by, used_at FROM invites ORDER BY created")]
++
++
++def register(invite: str, name: str, password: str, *, now: float | None = None,
++             path: Path | None = None) -> tuple[int, str]:
++    """用邀请码注册，返回 (user_id, 明文 token)。出错抛 AccountError，什么都不留下。"""
++    now = time.time() if now is None else now
++    name = normalize_name(name)
++    check_new_account(name, password)
++    with connect(path) as con:
++        row = con.execute("SELECT created, used_by FROM invites WHERE code_hash = ?",
++                          (_hash(invite.strip()),)).fetchone()
++        # 不存在、用过了、过期了给同一句话：不让人靠报错去试哪些码是真的
++        if row is None or row["used_by"] is not None or now - row["created"] > INVITE_DAYS * 86400:
++            raise AccountError("邀请码不对，或者已经用过、过期了")
++        try:
++            uid = con.execute("INSERT INTO users (name, is_owner, created) VALUES (?, 0, ?)",
++                              (name, now)).lastrowid
++        except sqlite3.IntegrityError:
++            raise AccountError("这个用户名已经有人用了") from None
++        _set_password(con, uid, password)
++        con.execute("UPDATE invites SET used_by = ?, used_at = ? WHERE code_hash = ?",
++                    (name, now, _hash(invite.strip())))
++        return uid, _issue(con, uid)
++
++
++def login(name: str, password: str, *, now: float | None = None,
++          path: Path | None = None) -> tuple[dict, str]:
++    """密码登录，返回 (用户, 新发的明文 token)。每登录一次发一个 token（一台设备一个）。
++
++    用户名不存在和密码不对给同一句话。同一个用户名连错 MAX_FAILURES 次锁 LOCK_SECONDS；
++    锁着的时候连密码都不验（不给继续试的机会）。"""
++    now = time.time() if now is None else now
++    name = normalize_name(name)
++    with connect(path) as con:
++        fail = con.execute("SELECT count, last FROM login_failures WHERE name = ?",
++                           (name,)).fetchone()
++        if fail and fail["count"] >= MAX_FAILURES and now - fail["last"] < LOCK_SECONDS:
++            wait = int((LOCK_SECONDS - (now - fail["last"])) // 60) + 1
++            raise AccountError(f"密码连错太多次，{wait} 分钟后再试", locked=True)
++        user = con.execute("SELECT id, name, is_owner FROM users WHERE name = ?",
++                           (name,)).fetchone()
++        if _password_ok(con, user["id"] if user is not None else -1, password):
++            con.execute("DELETE FROM login_failures WHERE name = ?", (name,))
++            return ({"id": user["id"], "name": user["name"], "is_owner": bool(user["is_owner"])},
++                    _issue(con, user["id"]))
++        # 锁过期后重新从 1 数
++        count = 1 if not fail or now - fail["last"] >= LOCK_SECONDS else fail["count"] + 1
++        con.execute(
++            "INSERT INTO login_failures (name, count, last) VALUES (?, ?, ?) "
++            "ON CONFLICT (name) DO UPDATE SET count = excluded.count, last = excluded.last",
++            (name, count, now))
++        con.commit()                    # 记下这次失败，再抛（抛了会回滚）
++        raise AccountError("用户名或密码不对")
++
++
++def has_password(uid: int, *, path: Path | None = None) -> bool:
++    with connect(path) as con:
++        return con.execute("SELECT 1 FROM credentials WHERE user_id = ?", (uid,)).fetchone() is not None
++
++
++def change_password(uid: int, old: str, new: str, *, keep_token: str | None = None,
++                    path: Path | None = None) -> None:
++    """改密码，并作废这个用户别的 token（别的设备要重新登录）；keep_token 是当前这台的。"""
++    check_password(new)
++    with connect(path) as con:
++        if not _password_ok(con, uid, old):
++            raise AccountError("原密码不对")
++        _set_password(con, uid, new)
++        con.execute("DELETE FROM tokens WHERE user_id = ? AND token_hash != ?",
++                    (uid, _hash(keep_token) if keep_token else ""))
++
++
++def set_password(name: str, password: str, *, path: Path | None = None) -> None:
++    """命令行用：给已有用户设 / 重设密码。"""
++    check_password(password)
++    with connect(path) as con:
++        row = con.execute("SELECT id FROM users WHERE name = ?", (name.strip(),)).fetchone()
++        if row is None:
++            raise ValueError(f"没有用户 {name}")
++        _set_password(con, row["id"], password)
++        con.execute("DELETE FROM login_failures WHERE name = ?", (normalize_name(name),))
++
++
++def delete_account(uid: int, password: str, *, path: Path | None = None) -> None:
++    """删号：用户、token、名单、价值区、设备、通知设置、推送记账全部删掉（外键级联）。
++    要再输一次密码。没设过密码的账号（命令行建的）不能在 app 里删，用命令行。"""
++    with connect(path) as con:
++        if not _password_ok(con, uid, password):
++            raise AccountError("密码不对")
++        name = con.execute("SELECT name FROM users WHERE id = ?", (uid,)).fetchone()["name"]
++        con.execute("DELETE FROM push_tickets WHERE token IN "
++                    "(SELECT token FROM devices WHERE user_id = ?)", (uid,))
++        con.execute("DELETE FROM login_failures WHERE name = ?", (name,))
++        con.execute("DELETE FROM users WHERE id = ?", (uid,))
++
++
+ def _issue(con, uid: int) -> str:
+     token = secrets.token_urlsafe(32)
+     con.execute("INSERT INTO tokens (token_hash, user_id, created) VALUES (?, ?, ?)",
+@@ -414,7 +612,8 @@ def set_snapshot_row(uid: int, ticker: str, row: dict | None, *,
+ 
+ def main(argv: list[str]) -> int:
+     usage = ("用法: python -m app.mobile_store "
+-             "add-user NAME [--owner] | new-token NAME | revoke-tokens NAME | list-users")
++             "add-user NAME [--owner] | new-token NAME | revoke-tokens NAME | list-users | "
++             "set-password NAME | add-invite [备注] | list-invites")
+     try:
+         if len(argv) >= 2 and argv[0] == "add-user":
+             _, token = add_user(argv[1], owner="--owner" in argv[2:])
+@@ -423,6 +622,21 @@ def main(argv: list[str]) -> int:
+             print(f"新 token（只显示这一次）:\n{new_token(argv[1])}")
+         elif len(argv) == 2 and argv[0] == "revoke-tokens":
+             print(f"已作废 {revoke_tokens(argv[1])} 个 token")
++        elif len(argv) == 2 and argv[0] == "set-password":
++            # 密码从终端读，不回显、不进 shell 历史
++            password = getpass.getpass("新密码: ")
++            if getpass.getpass("再输一次: ") != password:
++                raise ValueError("两次输入不一样")
++            set_password(argv[1], password)
++            print(f"用户 {argv[1]} 的密码已设")
++        elif argv and argv[0] == "add-invite":
++            code = add_invite(" ".join(argv[1:]))
++            print(f"邀请码（只显示这一次，{INVITE_DAYS} 天内有效，只能用一次）:\n{code}")
++        elif argv == ["list-invites"]:
++            for i in list_invites():
++                made = time.strftime("%Y-%m-%d", time.localtime(i["created"]))
++                state = f"已用（{i['used_by']}）" if i["used_by"] else "未用"
++                print(f"{made}  {state:<16} {i['note']}")
+         elif argv == ["list-users"]:
+             for u in list_users():
+                 print(f"{u['id']:>3}  {u['name']:<20} {'owner' if u['is_owner'] else '':<6} "
+diff --git a/docs/mobile-api.md b/docs/mobile-api.md
+index 899866e..fa12b55 100644
+--- a/docs/mobile-api.md
++++ b/docs/mobile-api.md
+@@ -30,21 +30,53 @@
+ | GET | `/api/m/financials/{ticker}?freq=&years=` | 财务图表：营收 / 利润 / 利润率 / EPS / 现金流 / 现金与债务 |
+ | GET | `/api/m/segments/{ticker}?freq=&years=` | 分部营收（首次要逐份解析申报，约 10–60 秒） |
+ 
+-请求头带 `Authorization: Bearer <token>`，没有或不对一律 401。
++请求头带 `Authorization: Bearer <token>`，没有或不对一律 401（注册和密码登录两个接口除外）。
+ 
+-## 用户和 token
++账号相关：
+ 
+-没有注册接口。在服务器上用命令行建（容器里就是 `docker compose exec sec-downloader ...`）：
++| 方法 | 路径 | 用途 |
++|---|---|---|
++| POST | `/api/m/auth/register` | 用邀请码注册 `{"invite", "username", "password"}` → `{"token", "user"}` |
++| POST | `/api/m/auth/login` | 密码登录 `{"username", "password"}` → `{"token", "user"}` |
++| POST | `/api/m/auth/logout` | 作废当前这个 token |
++| POST | `/api/m/me/password` | 改密码 `{"old", "new"}`；别的设备的 token 一并作废 |
++| POST | `/api/m/me/delete` | 删除账号 `{"password"}`；这个人的所有数据一并删掉 |
++
++## 用户、token 和密码
++
++两种进门方式，可以并存：
++
++**自己用**：在服务器上用命令行建用户、发 token，app 里选「用 token」登录。
++
++**给别人用**：发一个邀请码，对方在 app 里用邀请码注册、自己设用户名和密码，之后用密码登录。
+ 
+ ```bash
+ python -m app.mobile_store add-user carol --owner   # 打印一次 token，之后查不回来
+ python -m app.mobile_store new-token carol          # 再发一个
+ python -m app.mobile_store revoke-tokens carol      # 作废这个用户的全部 token，并删掉他的推送设备
++python -m app.mobile_store set-password carol       # 给命令行建的用户设密码（从终端读，不回显）
++python -m app.mobile_store add-invite 给朋友      # 发一个邀请码：一次性，30 天内有效
++python -m app.mobile_store list-invites
+ python -m app.mobile_store list-users
+ ```
+ 
+-库里只存 token 的 SHA-256。库文件默认在 `jobs/mobile/mobile.db`（compose 里 `jobs` 是持久卷），
+-可以用环境变量 `MOBILE_DB` 改。
++（容器里就是 `docker compose exec sec-downloader python -m app.mobile_store ...`。）
++
++规则：
++
++- 用户名 3–32 位，字母、数字和 `. _ -`，不分大小写。密码 8–200 位，不强求大小写和符号。
++- token 和邀请码只存 SHA-256；密码存 scrypt（每人一个随机盐）。
++- 每登录一次发一个新 token（一台设备一个）。退出登录作废当前这一个；改密码作废别的设备的。
++- 同一个用户名密码连错 5 次，锁 15 分钟（锁着的时候密码对也不行）。用户名不存在和密码不对
++  回同一句话，邀请码不存在 / 用过 / 过期也回同一句话。
++- 删号要再输一次密码，删掉这个人的名单、价值区、设备、通知设置和推送记账。命令行建的、
++  没设过密码的账号不能在 app 里删。
++
++为什么是邀请码而不是开放注册：现在没有邮箱验证、没有找回密码，开放注册等于谁都能来占服务器
++的 SEC 配额。忘了密码只能由管理员 `set-password` 重设。真要上架面向公众，还得补邮箱验证和
++找回密码（要接发信服务），那时再把注册放开。
++
++库文件默认在 `jobs/mobile/mobile.db`（compose 里 `jobs` 是持久卷），可以用环境变量 `MOBILE_DB` 改。
+ 
+ ## 名单和价值区的规则
+ 
+@@ -131,4 +163,4 @@ handle {
+ 
+ - 动态不存历史，换一份扫描就换一批。
+ - 用户自己填的价值区没有「上一次的位置」可比，所以「进入价值区」这类事件只有默认区间能报。
+-- 没有注册，没有限流（token 是 32 字节随机数，暴力猜不现实，但上架前要加限流）。
++- 没有邮箱验证和找回密码；接口整体没有限流（密码登录有按用户名的连错锁定）。
+diff --git a/tests/test_mobile_accounts.py b/tests/test_mobile_accounts.py
+new file mode 100644
+index 0000000..a4b4e25
+--- /dev/null
++++ b/tests/test_mobile_accounts.py
+@@ -0,0 +1,224 @@
++# -*- coding: utf-8 -*-
++"""账号：邀请码注册、密码登录、连错锁定、改密码、退出、删号。临时库，不联网。"""
++import pytest
++
++from app import mobile_store as store
++from tests.test_mobile_service import env  # noqa: F401 —— fixture
++
++PW = "correct horse battery"          # 测试用密码
++PW2 = "another long passphrase"
++
++
++@pytest.fixture
++def db(tmp_path):
++    return tmp_path / "a.db"
++
++
++# --------------------------------------------------------------------------
++# mobile_store
++# --------------------------------------------------------------------------
++
++def test_register_with_invite_then_login(db):
++    code = store.add_invite("给朋友", path=db)
++    uid, token = store.register(code, "  Alice ", PW, path=db)
++    assert store.user_for_token(token, path=db) == {"id": uid, "name": "alice", "is_owner": False}
++    assert store.has_password(uid, path=db)
++    user, token2 = store.login("ALICE", PW, path=db)              # 用户名不分大小写
++    assert user["id"] == uid and token2 != token
++    assert store.user_for_token(token2, path=db)["name"] == "alice"
++    (inv,) = store.list_invites(path=db)
++    assert inv["used_by"] == "alice" and inv["note"] == "给朋友"
++    raw = db.read_bytes()
++    assert PW.encode() not in raw and code.encode() not in raw   # 库里没有明文
++
++
++def test_invite_is_single_use_and_expires(db):
++    code = store.add_invite(path=db)
++    store.register(code, "alice", PW, path=db)
++    for bad in (code, "not-a-code", ""):
++        with pytest.raises(store.AccountError, match="邀请码"):
++            store.register(bad, "bob", PW, path=db)
++    old = store.add_invite(path=db)
++    late = __import__("time").time() + (store.INVITE_DAYS + 1) * 86400
++    with pytest.raises(store.AccountError, match="邀请码"):
++        store.register(old, "bob", PW, now=late, path=db)
++    assert store.list_users(path=db)[-1]["name"] == "alice"       # 没建出 bob
++
++
++def test_failed_registration_does_not_burn_the_invite(db):
++    code = store.add_invite(path=db)
++    store.add_user("taken", path=db)
++    for name, pw, why in (("taken", PW, "已经有人用了"), ("ab", PW, "用户名"), ("-bad", PW, "用户名"),
++                          ("has space", PW, "用户名"), ("good.name", "short", "密码"),
++                          ("good.name", "x" * 201, "密码")):
++        with pytest.raises(store.AccountError, match=why):
++            store.register(code, name, pw, path=db)
++    store.register(code, "good.name", PW, path=db)               # 码还能用
++
++
++def test_wrong_password_and_unknown_user_look_the_same(db):
++    store.register(store.add_invite(path=db), "alice", PW, path=db)
++    with pytest.raises(store.AccountError) as a:
++        store.login("alice", "wrong password", path=db)
++    with pytest.raises(store.AccountError) as b:
++        store.login("nobody", "wrong password", path=db)
++    assert str(a.value) == str(b.value) == "用户名或密码不对"
++    # 命令行建的用户没设密码：密码登录不了
++    store.add_user("cli", path=db)
++    with pytest.raises(store.AccountError, match="用户名或密码不对"):
++        store.login("cli", "", path=db)
++
++
++def test_lockout_after_repeated_failures(db):
++    store.register(store.add_invite(path=db), "alice", PW, path=db)
++    t = 1_000_000.0
++    for i in range(store.MAX_FAILURES):
++        with pytest.raises(store.AccountError, match="用户名或密码不对"):
++            store.login("alice", "nope", now=t + i, path=db)
++    with pytest.raises(store.AccountError, match="分钟后再试") as e:
++        store.login("alice", PW, now=t + 10, path=db)             # 锁着的时候密码对也不行
++    assert e.value.locked
++    user, _ = store.login("alice", PW, now=t + store.MAX_FAILURES + store.LOCK_SECONDS, path=db)
++    assert user["name"] == "alice"                                # 过了就好
++    # 成功一次清零：再错一次不会马上锁
++    with pytest.raises(store.AccountError, match="用户名或密码不对"):
++        store.login("alice", "nope", path=db)
++    store.login("alice", PW, path=db)
++    # 不存在的用户名也会被锁：不让人拿它来试「这个名字有没有」
++    for i in range(store.MAX_FAILURES):
++        with pytest.raises(store.AccountError):
++            store.login("ghost", "nope", now=t + i, path=db)
++    with pytest.raises(store.AccountError, match="分钟后再试"):
++        store.login("ghost", "nope", now=t + 10, path=db)
++
++
++def test_change_password_signs_out_other_devices(db):
++    uid, phone = store.register(store.add_invite(path=db), "alice", PW, path=db)
++    _, tablet = store.login("alice", PW, path=db)
++    with pytest.raises(store.AccountError, match="原密码不对"):
++        store.change_password(uid, "wrong", PW2, keep_token=phone, path=db)
++    with pytest.raises(store.AccountError, match="密码要"):
++        store.change_password(uid, PW, "short", keep_token=phone, path=db)
++    store.change_password(uid, PW, PW2, keep_token=phone, path=db)
++    assert store.user_for_token(phone, path=db) is not None      # 当前这台留着
++    assert store.user_for_token(tablet, path=db) is None         # 别的设备要重新登录
++    with pytest.raises(store.AccountError):
++        store.login("alice", PW, path=db)
++    store.login("alice", PW2, path=db)
++
++
++def test_delete_account_removes_everything(db):
++    uid, token = store.register(store.add_invite(path=db), "alice", PW, path=db)
++    other, other_token = store.register(store.add_invite(path=db), "bob", PW, path=db)
++    store.set_watchlist(uid, ["AAA"], path=db)
++    store.set_zone(uid, "AAA", 1, 2, "2026-12-01", path=db)
++    store.add_device(uid, "ExponentPushToken[a]", "ios", path=db)
++    store.add_tickets([("t1", "ExponentPushToken[a]")], 1.0, path=db)
++    store.set_prefs(uid, {"calendar": True}, path=db)
++    store.set_quiet(uid, {"start": "22:00", "end": "07:30", "tz": "UTC"}, path=db)
++    store.save_push_state(uid, cursor="close:x", snapshot={"AAA": {"state": "UPTREND", "where": None}},
++                          seen={"e1"}, path=db)
++    store.set_watchlist(other, ["BBB"], path=db)
++    with pytest.raises(store.AccountError, match="密码不对"):
++        store.delete_account(uid, "wrong", path=db)
++    assert store.user_for_token(token, path=db) is not None
++    store.delete_account(uid, PW, path=db)
++    assert store.user_for_token(token, path=db) is None
++    with store.connect(db) as con:
++        for table in ("users", "tokens", "credentials", "watchlist", "zones", "devices",
++                      "notify_prefs", "notify_quiet", "push_cursor", "push_snapshot", "push_seen"):
++            col = "id" if table == "users" else "user_id"
++            assert con.execute(f"SELECT COUNT(*) FROM {table} WHERE {col} = ?", (uid,)).fetchone()[0] == 0, table
++        assert con.execute("SELECT COUNT(*) FROM push_tickets").fetchone()[0] == 0
++    # 别人的不动；删掉的名字可以重新注册，但邀请码不会复活
++    assert store.get_watchlist(other, path=db) == ["BBB"]
++    assert store.user_for_token(other_token, path=db)["name"] == "bob"
++    assert all(i["used_by"] for i in store.list_invites(path=db))
++    store.register(store.add_invite(path=db), "alice", PW2, path=db)
++
++
++def test_cli_created_user_can_get_a_password(db, monkeypatch, capsys):
++    monkeypatch.setenv("MOBILE_DB", str(db))
++    uid, _ = store.add_user("carol", owner=True)
++    assert not store.has_password(uid)
++    with pytest.raises(store.AccountError, match="密码不对"):
++        store.delete_account(uid, "", path=db)                    # 没设密码的账号不能在 app 里删
++    answers = iter([PW, PW])
++    monkeypatch.setattr(store.getpass, "getpass", lambda _prompt: next(answers))
++    assert store.main(["set-password", "carol"]) == 0
++    user, _ = store.login("carol", PW)
++    assert user["is_owner"] is True
++    answers = iter([PW, "different"])
++    assert store.main(["set-password", "carol"]) == 1               # 两次不一样
++    assert store.main(["add-invite", "给", "Cheng"]) == 0
++    code = capsys.readouterr().out.strip().splitlines()[-1]
++    store.register(code, "cheng", PW)
++    assert store.main(["list-invites"]) == 0
++    assert "已用（cheng）" in capsys.readouterr().out
++
++
++# --------------------------------------------------------------------------
++# 接口
++# --------------------------------------------------------------------------
++
++def test_register_login_logout_flow(env):  # noqa: F811
++    client, _, _ = env
++    code = store.add_invite()
++    r = client.post("/api/m/auth/register", json={"invite": code, "username": "Alice", "password": PW})
++    assert r.status_code == 200
++    assert r.json()["user"] == {"name": "alice", "is_owner": False, "has_password": True}
++    h = {"Authorization": f"Bearer {r.json()['token']}"}
++    assert client.get("/api/m/me", headers=h).json()["user"]["name"] == "alice"
++    assert len(client.get("/api/m/me/watchlist", headers=h).json()["rows"]) == 3    # 新用户看默认名单
++
++    r = client.post("/api/m/auth/login", json={"username": "alice", "password": PW})
++    h2 = {"Authorization": f"Bearer {r.json()['token']}"}
++    assert client.post("/api/m/auth/logout", headers=h2).json() == {"ok": True}
++    assert client.get("/api/m/me", headers=h2).status_code == 401                   # 退出后这个 token 作废
++    assert client.get("/api/m/me", headers=h).status_code == 200                    # 别的设备不受影响
++    assert client.post("/api/m/auth/logout").status_code == 401
++
++
++def test_auth_errors(env):  # noqa: F811
++    client, _, _ = env
++    code = store.add_invite()
++    r = client.post("/api/m/auth/register", json={"invite": "wrong", "username": "alice", "password": PW})
++    assert r.status_code == 400 and "邀请码" in r.json()["detail"]
++    r = client.post("/api/m/auth/register", json={"invite": code, "username": "al", "password": PW})
++    assert r.status_code == 400 and "用户名" in r.json()["detail"]
++    assert client.post("/api/m/auth/register", json={"invite": code, "username": "alice"}).status_code == 422
++    client.post("/api/m/auth/register", json={"invite": code, "username": "alice", "password": PW})
++    for _ in range(store.MAX_FAILURES):
++        r = client.post("/api/m/auth/login", json={"username": "alice", "password": "nope"})
++        assert r.status_code == 400 and r.json()["detail"] == "用户名或密码不对"
++    r = client.post("/api/m/auth/login", json={"username": "alice", "password": PW})
++    assert r.status_code == 429 and "分钟后再试" in r.json()["detail"]
++    assert PW not in r.text
++
++
++def test_change_password_and_delete_account(env):  # noqa: F811
++    client, _, _ = env
++    r = client.post("/api/m/auth/register",
++                    json={"invite": store.add_invite(), "username": "alice", "password": PW})
++    h = {"Authorization": f"Bearer {r.json()['token']}"}
++    other = client.post("/api/m/auth/login", json={"username": "alice", "password": PW}).json()["token"]
++    assert client.post("/api/m/me/password", json={"old": "bad", "new": PW2}, headers=h).status_code == 400
++    assert client.post("/api/m/me/password", json={"old": PW, "new": PW2}, headers=h).json() == {"ok": True}
++    assert client.get("/api/m/me", headers={"Authorization": f"Bearer {other}"}).status_code == 401
++    assert client.get("/api/m/me", headers=h).status_code == 200
++    assert client.post("/api/m/me/password", json={"old": PW, "new": PW2}).status_code == 401
++
++    client.put("/api/m/me/watchlist", json={"tickers": ["AAA"]}, headers=h)
++    assert client.post("/api/m/me/delete", json={"password": "bad"}, headers=h).status_code == 400
++    assert client.get("/api/m/me", headers=h).status_code == 200
++    assert client.post("/api/m/me/delete", json={"password": PW2}, headers=h).json() == {"ok": True}
++    assert client.get("/api/m/me", headers=h).status_code == 401
++    assert client.post("/api/m/auth/login", json={"username": "alice", "password": PW2}).status_code == 400
++
++
++def test_token_never_appears_in_responses(env):  # noqa: F811
++    client, login, _ = env
++    h = login("carol", owner=True)
++    token = h["Authorization"].split()[1]
++    for path in ("/api/m/me", "/api/m/me/watchlist", "/api/m/feed", "/api/m/ticker/AAA", "/api/m/me/notify"):
++        assert token not in client.get(path, headers=h).text, path
+diff --git a/tests/test_mobile_service.py b/tests/test_mobile_service.py
+index 31fa9d5..882d3e3 100644
+--- a/tests/test_mobile_service.py
++++ b/tests/test_mobile_service.py
+@@ -230,7 +230,7 @@ def test_requires_bearer_token(env):
+             assert client.get(path, headers=headers).status_code == 401
+     r = client.get("/api/m/me", headers=login("carol", owner=True))
+     assert r.status_code == 200
+-    assert r.json()["user"] == {"name": "carol", "is_owner": True}
++    assert r.json()["user"] == {"name": "carol", "is_owner": True, "has_password": False}
+     assert r.json()["scan"]["regime"]["stage_label"] == "倒挂解除窗口"
+ 
+ 

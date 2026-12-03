@@ -1,0 +1,561 @@
+diff --git a/app/mobile_limit.py b/app/mobile_limit.py
+index b17a857..3d00263 100644
+--- a/app/mobile_limit.py
++++ b/app/mobile_limit.py
+@@ -20,6 +20,7 @@ from collections import deque
+ AUTH = ("auth", 20, 60.0)       # 每个 IP 每分钟 20 次注册 / 登录
+ USER = ("user", 240, 60.0)      # 每个用户每分钟 240 次请求
+ SEC = ("sec", 30, 60.0)         # 每个用户每分钟 30 次要去 SEC 取数的请求
++LOGO = ("logo", 600, 60.0)      # 每个 IP 每分钟 600 次图标（不用登录；一屏名单几十个）
+ 
+ _MAX_KEYS = 20_000
+ 
+@@ -48,7 +49,7 @@ class Limiter:
+ 
+     def _prune(self, now: float) -> None:
+         """key 太多时清掉已经没有近期记录的（一堆不同 IP 各来一次的情况）。"""
+-        longest = max(AUTH[2], USER[2], SEC[2])
++        longest = max(AUTH[2], USER[2], SEC[2], LOGO[2])
+         for key in [k for k, q in self._hits.items() if not q or now - q[-1] >= longest]:
+             del self._hits[key]
+ 
+diff --git a/app/mobile_logo.py b/app/mobile_logo.py
+new file mode 100644
+index 0000000..0d11831
+--- /dev/null
++++ b/app/mobile_logo.py
+@@ -0,0 +1,188 @@
++# -*- coding: utf-8 -*-
++"""标的图标：从上游取一次，整理成统一的方图，存盘，之后都从盘上回。
++
++为什么经服务器转一道，而不是让 app 直接去图标站取：
++  - app 直接取的话，图标站能从请求里看出每台手机的自选名单；经这里转，上游只看得到
++    服务器在取哪些代码，分不出是谁的
++  - 上游给的图不整齐：有的是带底色的方图，有的是透明底的标志，白色标志放在白底上就看不见。
++    这里统一整理成 128×128 不透明方图（透明底的按标志深浅配白底或深底），app 只管裁圆角
++  - 换图标源只改一个环境变量，app 不用发版
++
++图标是各家公司的商标。默认的上游是公开的免费地址，自己用没问题；对外分发前要换成
++有授权的源（见 docs/mobile-api.md）。
++
++环境变量 MOBILE_LOGO_URL：上游地址模板，`{ticker}` 换成代码。不设 = 用默认；设成空 = 关掉
++（接口一律 404，app 显示字母方块）。
++"""
++from __future__ import annotations
++
++import asyncio
++import io
++import os
++import re
++import time
++from pathlib import Path
++from urllib.parse import quote
++
++import httpx
++
++from . import mobile_limit, mobile_store as store
++
++DEFAULT_URL = "https://financialmodelingprep.com/image-stock/{ticker}.png"
++SIZE = 128
++INNER = 0.72                    # 透明底的标志占方图边长的比例，四周留白
++LIGHT_TILE = (255, 255, 255)
++DARK_TILE = (21, 23, 28)
++LIGHT_LOGO = 0.72               # 标志的平均亮度高过这个数就配深底
++HIT_TTL = 30 * 86400.0          # 取到的图 30 天后重取一次（公司换标志）
++MISS_TTL = 3 * 86400.0          # 上游明确没有的，3 天内不再问
++RETRY_AFTER = 300.0             # 上游超时 / 出错的，5 分钟内不再问（不落盘）
++MAX_BYTES = 1_000_000
++TIMEOUT = 6.0
++# 所有人加起来，每分钟最多去上游取这么多次：接口不用登录，别让人拿它当跳板刷上游
++FETCH = ("logo_fetch", 120, 60.0)
++
++_locks: dict[str, asyncio.Lock] = {}
++_retry_at: dict[str, float] = {}
++
++
++class Transient(Exception):
++    """上游这一次没给出明确结果（超时、5xx、限流）。"""
++
++
++def upstream() -> str:
++    v = os.environ.get("MOBILE_LOGO_URL")
++    return DEFAULT_URL if v is None else v.strip()
++
++
++def cache_dir() -> Path:
++    return store.db_path().parent / "logos"
++
++
++def _name(ticker: str) -> str:
++    return re.sub(r"[^A-Z\-]", "_", ticker)
++
++
++def _mean_luminance(im) -> float:
++    """看得见的像素的平均亮度（0 黑 – 1 白），按不透明度加权。"""
++    num = den = 0.0
++    px = im.resize((32, 32)).tobytes()                     # RGBA，一个像素 4 字节
++    for i in range(0, len(px), 4):
++        r, g, b, a = px[i:i + 4]
++        if a < 16:
++            continue
++        w = a / 255
++        num += w * (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
++        den += w
++    return num / den if den else 0.0
++
++
++def normalize(raw: bytes) -> bytes | None:
++    """上游的图 → 128×128 不透明 PNG。不是图片返回 None。
++
++    没装 Pillow 时不整理：是 PNG / JPEG 就原样回（app 那边白底兜着），别的不要。"""
++    try:
++        from PIL import Image, ImageOps
++    except ImportError:                                     # pragma: no cover
++        return raw if raw[:8] == b"\x89PNG\r\n\x1a\n" or raw[:3] == b"\xff\xd8\xff" else None
++    try:
++        im = Image.open(io.BytesIO(raw))
++        if max(im.size) > 4096 or min(im.size) < 8:
++            return None
++        im = im.convert("RGBA")
++    except Exception:
++        return None
++    alpha = im.getchannel("A")
++    hist = alpha.histogram()
++    see_through = sum(hist[:16]) / (im.width * im.height)
++    if see_through > 0.02:
++        # 透明底的标志：裁到看得见的部分，缩进方图中间，按深浅配底色
++        box = alpha.point(lambda a: 255 if a >= 16 else 0).getbbox()
++        if box is None:
++            return None
++        im = im.crop(box)
++        tile = DARK_TILE if _mean_luminance(im) > LIGHT_LOGO else LIGHT_TILE
++        inner = int(SIZE * INNER)
++        im.thumbnail((inner, inner), Image.LANCZOS)
++        canvas = Image.new("RGBA", (SIZE, SIZE), tile + (255,))
++        canvas.alpha_composite(im, ((SIZE - im.width) // 2, (SIZE - im.height) // 2))
++        out = canvas.convert("RGB")
++    else:
++        # 本来就是带底色的方图：铺满
++        flat = Image.new("RGBA", im.size, LIGHT_TILE + (255,))
++        flat.alpha_composite(im)
++        out = ImageOps.fit(flat.convert("RGB"), (SIZE, SIZE), Image.LANCZOS)
++    buf = io.BytesIO()
++    out.save(buf, "PNG", optimize=True)
++    return buf.getvalue()
++
++
++async def _download(url: str) -> bytes | None:
++    """取到返回字节；上游明确说没有返回 None；说不清的抛 Transient。"""
++    try:
++        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
++            r = await client.get(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "image/*"})
++    except httpx.HTTPError as e:
++        raise Transient(str(e)) from e
++    if r.status_code in (404, 410):
++        return None
++    if r.status_code != 200:
++        raise Transient(f"HTTP {r.status_code}")
++    if len(r.content) > MAX_BYTES:
++        return None
++    return r.content
++
++
++def _fresh(path: Path, ttl: float, now: float) -> bool:
++    try:
++        return now - path.stat().st_mtime < ttl
++    except OSError:
++        return False
++
++
++def _read(path: Path) -> bytes | None:
++    try:
++        return path.read_bytes()
++    except OSError:
++        return None
++
++
++async def get(ticker: str) -> bytes | None:
++    """ticker 已经校验过。返回图片字节，或 None（没有 / 关掉了 / 暂时取不到）。"""
++    url = upstream()
++    if not url:
++        return None
++    name = _name(ticker)
++    d = cache_dir()
++    hit, miss = d / f"{name}.png", d / f"{name}.miss"
++    now = time.time()
++    if _fresh(hit, HIT_TTL, now):
++        return _read(hit)
++    stale = _read(hit)                                      # 过期的旧图：取不到新的时先用着
++    if _fresh(miss, MISS_TTL, now) or _retry_at.get(name, 0) > now:
++        return stale
++    async with _locks.setdefault(name, asyncio.Lock()):
++        if _fresh(hit, HIT_TTL, time.time()):               # 等锁的时候别人已经取好了
++            return _read(hit)
++        if mobile_limit.limiter.allow(FETCH, "all"):
++            return stale
++        try:
++            raw = await _download(url.replace("{ticker}", quote(ticker, safe="")))
++        except Transient:
++            _retry_at[name] = time.time() + RETRY_AFTER
++            return stale
++        data = normalize(raw) if raw else None
++        d.mkdir(parents=True, exist_ok=True)
++        if data is None:
++            miss.write_bytes(b"")
++            return stale
++        tmp = d / f"{name}.tmp"
++        tmp.write_bytes(data)
++        tmp.replace(hit)                                    # 原子替换：读的人不会读到半张图
++        miss.unlink(missing_ok=True)
++        _retry_at.pop(name, None)
++        return data
++
++
++def media_type(data: bytes) -> str:
++    return "image/jpeg" if data[:3] == b"\xff\xd8\xff" else "image/png"
+diff --git a/app/mobile_service.py b/app/mobile_service.py
+index bb504d3..513c995 100644
+--- a/app/mobile_service.py
++++ b/app/mobile_service.py
+@@ -51,10 +51,11 @@ from datetime import date, timedelta
+ from pathlib import Path
+ 
+ from fastapi import APIRouter, Depends, Header, Query, Request
++from fastapi.responses import Response
+ from pydantic import BaseModel
+ 
+ from . import edgar, financials_service, insider_service, mobile_store as store
+-from . import mobile_limit, offering_service, pe_rank_service, segments_service
++from . import mobile_limit, mobile_logo, offering_service, pe_rank_service, segments_service
+ from . import ticker_card_service as tc
+ from .common import FREQ_PATTERN, YEARS_MAX, YEARS_MIN, validate_ticker
+ from .mobile_view import (NEAR_PCT_DEFAULT, RIGHT_SIDE, ZONE_STATES, base_state,
+@@ -867,6 +868,21 @@ async def m_offering(ticker: str, user: dict = Depends(sec_user)):
+ # 给 watchlist-scanner：用户们加的、默认名单以外的票
+ # --------------------------------------------------------------------------
+ 
++LOGO_MAX_AGE = 7 * 86400
++
++
++@router.get("/logo/{ticker}")
++async def m_logo(ticker: str, request: Request):
++    """标的图标，128×128 PNG。**不用登录**：网页上的图片标签带不了 token，图标也不是谁的数据。
++    按来源 IP 限流；去上游取图另有全局上限（见 mobile_logo）。没有图标回 404，app 显示字母方块。"""
++    _throttle(mobile_limit.LOGO, mobile_limit.client_ip(request))
++    data = await mobile_logo.get(validate_ticker(ticker))
++    if data is None:
++        raise edgar.EdgarError(404, "没有图标")
++    return Response(data, media_type=mobile_logo.media_type(data),
++                    headers={"Cache-Control": f"public, max-age={LOGO_MAX_AGE}"})
++
++
+ SCAN_TICKERS_MAX = 200      # 和 scanner 那边 extras.MAX_EXTRA 一致
+ 
+ 
+diff --git a/docs/mobile-api.md b/docs/mobile-api.md
+index cc0e10c..e9ef01e 100644
+--- a/docs/mobile-api.md
++++ b/docs/mobile-api.md
+@@ -30,7 +30,9 @@
+ | GET | `/api/m/financials/{ticker}?freq=&years=` | 财务图表：营收 / 利润 / 利润率 / EPS / 现金流 / 现金与债务 |
+ | GET | `/api/m/segments/{ticker}?freq=&years=` | 分部营收（首次要逐份解析申报，约 10–60 秒） |
+ 
+-请求头带 `Authorization: Bearer <token>`，没有或不对一律 401（注册和密码登录两个接口除外）。
++| GET | `/api/m/logo/{ticker}` | 标的图标，128×128 PNG。**不用登录**；没有回 404 |
++
++请求头带 `Authorization: Bearer <token>`，没有或不对一律 401（注册、密码登录和图标三个接口除外）。
+ 
+ 账号相关：
+ 
+@@ -104,6 +106,25 @@ python -m app.mobile_store list-users
+ 
+ 新加的票要等下一次扫描才有数据。两边任何一边没配，一切照旧，只是这些票一直是空行。
+ 
++## 标的图标
++
++代码在 `app/mobile_logo.py`。app 不直接去图标站取，都找这个接口要：
++
++- 上游只看得到服务器在取哪些代码，看不出是哪台手机、谁的名单。
++- 上游的图不整齐（有的带底色，有的透明底，白色标志放白底上看不见）。这里统一整理成
++  128×128 不透明方图：透明底的标志缩到中间，按标志深浅配白底或深底；本来带底色的铺满。
++  整理要用 Pillow（`requirements.txt` 里加了）；没装的话原样转发。
++- 取到的存在用户库旁边的 `logos/` 目录，30 天后重取；上游明确没有的记 3 天，超时或出错的
++  5 分钟内不再问。上游挂了不影响别的接口，app 那边显示字母方块。
++
++这个接口不用登录（网页上的图片标签带不了 token，图标也不是谁的数据），所以有两道闸：
++按来源 IP 每分钟 600 次；所有人加起来每分钟最多去上游取 120 次。
++
++**图标是各家公司的商标。** 默认上游是一个公开的免费地址，没有授权条款，自己用没问题，
++对外分发前要换成有授权的源，`MOBILE_LOGO_URL` 改成它的地址模板即可（`{ticker}` 换成代码），
++例如 logo.dev 的 `https://img.logo.dev/ticker/{ticker}?token=...&format=png&size=128`。
++设成空就整个关掉。
++
+ ## 推送
+ 
+ 代码在 `app/mobile_push.py`。**默认不启动**，`MOBILE_PUSH=1` 才在服务启动时起一个轮询
+@@ -153,6 +174,7 @@ scanner 结果里的 `notes` / `csp` / `leap` / `spread` / `ladder` / `rr25` / `
+ | 注册 / 登录 | 来源 IP | 每分钟 20 次 | `/auth/register`、`/auth/login` |
+ | 普通 | 用户 | 每分钟 240 次 | 登录后的所有请求 |
+ | 取数 | 用户 | 每分钟 30 次 | 财务、分部、内部人、增发（要去 SEC 的那几个） |
++| 图标 | 来源 IP | 每分钟 600 次 | `/logo/{ticker}` |
+ 
+ 取数那一档单独数、上限低：服务器对 SEC 用的是同一个联系邮箱、同一份 10 次 / 秒的额度，
+ 一个人刷不能连累所有人。密码登录另有按用户名的连错锁定，和按 IP 的这道各管各的。
+@@ -166,6 +188,7 @@ scanner 结果里的 `notes` / `csp` / `leap` / `spread` / `ladder` / `rr25` / `
+ | `MOBILE_TRUST_PROXY` | 空 | 设成 `1` 后限流按 `X-Forwarded-For` 认来源 IP。只有服务只能经反向代理访问时才能开（compose 里已开） |
+ | `MOBILE_CORS_ORIGINS` | 空 | 逗号分隔的来源。只有用浏览器调试 app 的网页版时才需要 |
+ | `MOBILE_SCANNER_KEY` | 空（不启用） | watchlist-scanner 来取「别的用户加的票」用的密钥 |
++| `MOBILE_LOGO_URL` | 一个公开的免费地址 | 图标上游的地址模板，`{ticker}` 换成代码。设成空 = 不给图标 |
+ | `MOBILE_PUSH` | 空（不推） | 设成 `1` 才起推送轮询 |
+ | `MOBILE_PUSH_INTERVAL` | `60` | 轮询间隔（秒），最小 10 |
+ | `EXPO_ACCESS_TOKEN` | 空 | 只有在 Expo 后台开了 enhanced push security 才需要 |
+@@ -195,3 +218,4 @@ handle {
+ - 用户自己填的价值区没有「上一次的位置」可比，所以「进入价值区」这类事件只有默认区间能报。
+ - 没有邮箱验证和找回密码。
+ - 限流的计数在进程内存里：单进程部署没问题，多进程要换成共享存储。
++- 图标的默认上游没有授权条款，图的质量也参差（个别 ETF 给的是发行商的标志）。
+diff --git a/requirements.txt b/requirements.txt
+index 4267e97..52c7ccc 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -6,6 +6,7 @@ formulas>=1.3
+ yfinance>=0.2
+ beautifulsoup4>=4.12
+ lxml>=5.0
++pillow>=10.0
+ 
+ # 测试专用（护栏用例 pytest tests/，运行时不需要）
+ pytest>=8.0
+diff --git a/tests/test_mobile_logo.py b/tests/test_mobile_logo.py
+new file mode 100644
+index 0000000..1929c75
+--- /dev/null
++++ b/tests/test_mobile_logo.py
+@@ -0,0 +1,227 @@
++# -*- coding: utf-8 -*-
++"""标的图标：整理成统一方图、存盘只取一次、上游没有 / 出错各自怎么记、接口不用登录但有限流。"""
++import asyncio
++import io
++import os
++import time
++
++import pytest
++
++from app import mobile_limit, mobile_logo as ml
++from tests.test_mobile_service import env  # noqa: F401 —— fixture
++
++Image = pytest.importorskip("PIL.Image")
++
++
++def _png(im) -> bytes:
++    buf = io.BytesIO()
++    im.save(buf, "PNG")
++    return buf.getvalue()
++
++
++def _mark(color, size=(100, 40)) -> bytes:
++    """透明底上一块纯色标志（宽的，不是方的）。"""
++    im = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
++    im.paste(Image.new("RGBA", size, color + (255,)), ((100 - size[0]) // 2, (100 - size[1]) // 2))
++    return _png(im)
++
++
++def _open(data: bytes):
++    return Image.open(io.BytesIO(data))
++
++
++# --------------------------------------------------------------------------
++# normalize
++# --------------------------------------------------------------------------
++
++def test_dark_mark_on_transparent_gets_a_white_tile():
++    out = _open(ml.normalize(_mark((20, 20, 20))))
++    assert out.size == (ml.SIZE, ml.SIZE) and out.mode == "RGB"
++    assert out.getpixel((2, 2)) == ml.LIGHT_TILE                    # 四周是底色
++    assert out.getpixel((ml.SIZE // 2, ml.SIZE // 2)) == (20, 20, 20)
++    # 标志缩在中间，左右留白：最左边那一列全是底色
++    assert all(out.getpixel((6, y)) == ml.LIGHT_TILE for y in range(ml.SIZE))
++
++
++def test_white_mark_on_transparent_gets_a_dark_tile():
++    """白色标志放白底上看不见（QQQ 的 Invesco 标志就是这样）。"""
++    out = _open(ml.normalize(_mark((255, 255, 255))))
++    assert out.getpixel((2, 2)) == ml.DARK_TILE
++    assert out.getpixel((ml.SIZE // 2, ml.SIZE // 2)) == (255, 255, 255)
++
++
++def test_opaque_tile_is_kept_full_bleed():
++    out = _open(ml.normalize(_png(Image.new("RGB", (200, 200), (10, 120, 200)))))
++    assert out.size == (ml.SIZE, ml.SIZE)
++    assert out.getpixel((0, 0)) == (10, 120, 200) and out.getpixel((127, 127)) == (10, 120, 200)
++
++
++def test_non_square_opaque_image_is_center_cropped():
++    im = Image.new("RGB", (300, 100), (200, 0, 0))
++    im.paste(Image.new("RGB", (100, 100), (0, 0, 200)), (100, 0))   # 中间一块蓝
++    out = _open(ml.normalize(_png(im)))
++    assert out.getpixel((64, 64)) == (0, 0, 200) and out.getpixel((3, 64)) == (0, 0, 200)
++
++
++def test_palette_and_jpeg_inputs():
++    pal = Image.new("RGB", (64, 64), (0, 150, 0)).convert("P")
++    assert _open(ml.normalize(_png(pal))).getpixel((30, 30))[1] > 120
++    buf = io.BytesIO()
++    Image.new("RGB", (64, 64), (250, 250, 250)).save(buf, "JPEG")
++    assert _open(ml.normalize(buf.getvalue())).size == (ml.SIZE, ml.SIZE)
++
++
++@pytest.mark.parametrize("raw", [b"", b"<html>not found</html>", b"\x89PNG\r\n\x1a\nbroken",
++                                 _png(Image.new("RGBA", (50, 50), (0, 0, 0, 0))),      # 全透明
++                                 _png(Image.new("RGB", (4, 4), (1, 2, 3)))])           # 太小
++def test_garbage_is_rejected(raw):
++    assert ml.normalize(raw) is None
++
++
++# --------------------------------------------------------------------------
++# get：存盘、没有、出错
++# --------------------------------------------------------------------------
++
++class Upstream:
++    """假上游：记下被问了哪些地址，按脚本回。"""
++
++    def __init__(self, monkeypatch, reply):
++        self.urls: list[str] = []
++        self.reply = reply
++
++        async def download(url):
++            self.urls.append(url)
++            r = self.reply(url) if callable(self.reply) else self.reply
++            if isinstance(r, Exception):
++                raise r
++            return r
++        monkeypatch.setattr(ml, "_download", download)
++
++
++def get(ticker):
++    return asyncio.run(ml.get(ticker))
++
++
++@pytest.fixture
++def cache(tmp_path, monkeypatch):
++    monkeypatch.setenv("MOBILE_DB", str(tmp_path / "m.db"))
++    monkeypatch.delenv("MOBILE_LOGO_URL", raising=False)
++    mobile_limit.limiter.reset()
++    ml._retry_at.clear()
++    ml._locks.clear()
++    return tmp_path / "logos"
++
++
++def test_fetched_once_then_served_from_disk(cache, monkeypatch):
++    up = Upstream(monkeypatch, _mark((0, 0, 0)))
++    first = get("AAA")
++    assert _open(first).size == (ml.SIZE, ml.SIZE)
++    assert get("AAA") == first
++    assert up.urls == [ml.DEFAULT_URL.replace("{ticker}", "AAA")]
++    assert (cache / "AAA.png").read_bytes() == first
++
++
++def test_upstream_says_no_is_remembered(cache, monkeypatch):
++    up = Upstream(monkeypatch, None)
++    assert get("ZZZ") is None
++    assert get("ZZZ") is None
++    assert len(up.urls) == 1 and (cache / "ZZZ.miss").exists()
++    # 记到期了再问一次
++    old = time.time() - ml.MISS_TTL - 10
++    os.utime(cache / "ZZZ.miss", (old, old))
++    assert get("ZZZ") is None
++    assert len(up.urls) == 2
++
++
++def test_not_an_image_counts_as_no(cache, monkeypatch):
++    up = Upstream(monkeypatch, b"<html>rate limited</html>")
++    assert get("AAA") is None
++    assert get("AAA") is None
++    assert len(up.urls) == 1
++
++
++def test_upstream_error_is_not_remembered_as_missing(cache, monkeypatch):
++    up = Upstream(monkeypatch, ml.Transient("timeout"))
++    assert get("AAA") is None
++    assert not (cache / "AAA.miss").exists()
++    assert get("AAA") is None                    # 5 分钟内不再问
++    assert len(up.urls) == 1
++    ml._retry_at["AAA"] = time.time() - 1                 # 过了这 5 分钟
++    up.reply = _mark((0, 0, 0))
++    assert get("AAA") is not None
++    assert len(up.urls) == 2
++
++
++def test_expired_logo_is_refetched_and_old_one_survives_a_failure(cache, monkeypatch):
++    up = Upstream(monkeypatch, _mark((0, 0, 0)))
++    first = get("AAA")
++    old = time.time() - ml.HIT_TTL - 10
++    os.utime(cache / "AAA.png", (old, old))
++    up.reply = ml.Transient("down")
++    assert get("AAA") == first                   # 取不到新的，旧的先用着
++    ml._retry_at.clear()
++    up.reply = _mark((200, 0, 0))
++    second = get("AAA")
++    assert second != first and len(up.urls) == 3
++    assert (cache / "AAA.png").read_bytes() == second
++
++
++def test_url_template_and_switch_off(cache, monkeypatch):
++    up = Upstream(monkeypatch, _mark((0, 0, 0)))
++    monkeypatch.setenv("MOBILE_LOGO_URL", "https://logos.example/t/{ticker}?size=128")
++    get("BRK-B")
++    assert up.urls == ["https://logos.example/t/BRK-B?size=128"]
++    assert (cache / "BRK-B.png").exists()
++    monkeypatch.setenv("MOBILE_LOGO_URL", "")
++    assert get("BRK-B") is None                  # 关掉后连存着的也不给
++    assert get("CCC") is None
++    assert len(up.urls) == 1
++
++
++def test_file_name_cannot_leave_the_cache_dir(cache, monkeypatch):
++    Upstream(monkeypatch, _mark((0, 0, 0)))
++    get("..")                                    # validate_ticker 放得过这个
++    assert [p.name for p in cache.iterdir()] == ["__.png"]
++
++
++def test_global_fetch_budget(cache, monkeypatch):
++    up = Upstream(monkeypatch, _mark((0, 0, 0)))
++    monkeypatch.setattr(ml, "FETCH", ("logo_fetch", 2, 60.0))
++    assert get("AAA") and get("BBB")
++    assert get("CCC") is None                    # 这一分钟的名额用完了
++    assert not (cache / "CCC.miss").exists()              # 不记成「没有」
++    assert get("AAA")                            # 存着的照给
++    assert len(up.urls) == 2
++
++
++# --------------------------------------------------------------------------
++# 接口
++# --------------------------------------------------------------------------
++
++def test_endpoint_needs_no_login_and_is_cacheable(env, monkeypatch):
++    client, _login, _ = env
++    ml._retry_at.clear()
++    Upstream(monkeypatch, _mark((0, 0, 0)))
++    r = client.get("/api/m/logo/aaa")                     # 没带 token；小写也行
++    assert r.status_code == 200
++    assert r.headers["content-type"] == "image/png"
++    assert r.headers["cache-control"] == "public, max-age=604800"
++    assert _open(r.content).size == (ml.SIZE, ml.SIZE)
++
++
++def test_endpoint_404_and_bad_ticker(env, monkeypatch):
++    client, _login, _ = env
++    ml._retry_at.clear()
++    up = Upstream(monkeypatch, None)
++    assert client.get("/api/m/logo/ZZZ").status_code == 404
++    assert client.get("/api/m/logo/A1$").status_code == 400
++    assert client.get("/api/m/logo/" + "A" * 11).status_code == 400
++    assert len(up.urls) == 1                              # 格式不对的根本不去问上游
++
++
++def test_endpoint_rate_limited_by_ip(env, monkeypatch):
++    client, _login, _ = env
++    ml._retry_at.clear()
++    Upstream(monkeypatch, _mark((0, 0, 0)))
++    monkeypatch.setattr(mobile_limit, "LOGO", ("logo", 3, 60.0))
++    assert [client.get("/api/m/logo/AAA").status_code for _ in range(4)] == [200, 200, 200, 429]

@@ -1,0 +1,191 @@
+diff --git a/app/mobile_service.py b/app/mobile_service.py
+index 4235035..bb504d3 100644
+--- a/app/mobile_service.py
++++ b/app/mobile_service.py
+@@ -10,6 +10,8 @@
+     GET    /api/m/ticker/{ticker}       个股卡片
+     GET    /api/m/feed                  动态页（最近一份开盘 / 尾盘扫描里和我名单有关的事）
+     GET    /api/m/company/{ticker}      加票前查一下：SEC 的代码表里有没有、公司叫什么
++    GET    /api/m/scan-tickers          给 watchlist-scanner 用：用户们加的、默认名单以外的票
++                                        （不是用户 token，是 MOBILE_SCANNER_KEY）
+     GET    /api/m/me/notify             推送：服务器开没开、我登记了几台设备、各类别的开关
+     PUT    /api/m/me/notify             改类别开关 {"state": bool, "filing": .., "insider": .., "calendar": ..}
+                                         和静音时段 {"quiet": {"start": "22:00", "end": "07:30", "tz": ".."} | null}
+@@ -42,6 +44,7 @@ notes / csp / leap / spread / ladder / rr25 / optflow 都不往外给 —— 手
+ from __future__ import annotations
+ 
+ import asyncio
++import hmac
+ import os
+ import tomllib
+ from datetime import date, timedelta
+@@ -175,7 +178,11 @@ class Shared:
+         self.sdir = scanner_dir or tc.SCANNER_DIR
+         self.cfg = _config(self.sdir)
+         self.scan = tc._latest_scan(self.sdir)
+-        self.results = {r.get("symbol"): r for r in (self.scan or {}).get("results", [])}
++        # extra_results：用户们加的、默认名单以外的票，scanner 只给它们算了价格和状态
++        # （watchlist-scanner 的 extras.py）。同一个代码两边都有时以主名单的为准
++        self.results = {r.get("symbol"): r
++                        for key in ("extra_results", "results")
++                        for r in (self.scan or {}).get(key) or []}
+         f = pe_rank_service.latest_file(pe_dir)
+         self.pe = tc._read_json(f) if f else None
+ 
+@@ -363,7 +370,8 @@ def card(ctx: _Ctx, ticker: str) -> dict:
+         "events": (s or {}).get("events") or [],
+         "events_error": (s or {}).get("events_error"),
+         "insider": (s or {}).get("insider"),
+-        "vp": (s or {}).get("vp"),
++        # 额外的票不在 scanner_block 认的 results 里，成交量分布直接从它的行情块里取
++        "vp": (s or {}).get("vp") or tc._vp(tech.get("vp")),
+     }
+ 
+ 
+@@ -853,3 +861,28 @@ async def m_insider(ticker: str, user: dict = Depends(sec_user)):
+ @router.get("/offering/{ticker}")
+ async def m_offering(ticker: str, user: dict = Depends(sec_user)):
+     return offering_summary(await offering_service.offering(validate_ticker(ticker)))
++
++
++# --------------------------------------------------------------------------
++# 给 watchlist-scanner：用户们加的、默认名单以外的票
++# --------------------------------------------------------------------------
++
++SCAN_TICKERS_MAX = 200      # 和 scanner 那边 extras.MAX_EXTRA 一致
++
++
++@router.get("/scan-tickers", dependencies=[Depends(auth_gate)])
++def scan_tickers(authorization: str | None = Header(default=None)):
++    """scanner 每次扫描前来取。只回代码，不回是谁加的。
++
++    用单独的密钥（MOBILE_SCANNER_KEY），不是用户 token：scanner 不是某个用户，
++    密钥泄露了也只能看到一份代码列表。没配密钥 = 这个接口不存在。"""
++    key = os.environ.get("MOBILE_SCANNER_KEY", "").strip()
++    if not key:
++        raise edgar.EdgarError(404, "未启用")
++    scheme, _, given = (authorization or "").partition(" ")
++    if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip(), key):
++        raise edgar.EdgarError(401, "密钥不对")
++    known = set(_config(tc.SCANNER_DIR)["tickers"])
++    # 多取一些再去掉默认名单里已有的，免得被它们占满名额
++    tickers = [t for t in store.watched_tickers(SCAN_TICKERS_MAX + len(known)) if t not in known]
++    return {"tickers": tickers[:SCAN_TICKERS_MAX]}
+diff --git a/app/mobile_store.py b/app/mobile_store.py
+index 7610f79..be2acc8 100644
+--- a/app/mobile_store.py
++++ b/app/mobile_store.py
+@@ -423,6 +423,14 @@ def set_watchlist(uid: int, tickers: list[str], *, path: Path | None = None) ->
+     return seen
+ 
+ 
++def watched_tickers(limit: int, *, path: Path | None = None) -> list[str]:
++    """所有用户自己的名单里出现过的代码，看的人多的在前。给 scanner 用。"""
++    with connect(path) as con:
++        rows = con.execute("SELECT ticker FROM watchlist GROUP BY ticker "
++                           "ORDER BY COUNT(*) DESC, ticker LIMIT ?", (limit,)).fetchall()
++    return [r["ticker"] for r in rows]
++
++
+ def clear_watchlist(uid: int, *, path: Path | None = None) -> None:
+     with connect(path) as con:
+         con.execute("DELETE FROM watchlist WHERE user_id = ?", (uid,))
+diff --git a/docs/mobile-api.md b/docs/mobile-api.md
+index bd91b31..cc0e10c 100644
+--- a/docs/mobile-api.md
++++ b/docs/mobile-api.md
+@@ -89,6 +89,21 @@ python -m app.mobile_store list-users
+   和 `scanner.next_state` 同一套判定。**改 scanner 的状态机或 `zone_position` 文案时要同步改
+   `mobile_view.py`。**
+ 
++## 别的用户加的票
++
++用户可以加默认名单（`watchlist.toml`）以外的票。要让这些票有数据，scanner 得知道它们：
++
++1. 这边配 `MOBILE_SCANNER_KEY`（一串随机字符），`GET /api/m/scan-tickers` 才存在。它回所有用户
++   自己名单里、默认名单以外的代码（看的人多的在前，最多 200 个），只有代码，没有是谁加的。
++2. watchlist-scanner 那边配 `SCAN_EXTRA_TICKERS_URL`（这个接口的完整地址）和
++   `SCAN_EXTRA_TICKERS_KEY`（同一串），每次扫描前来取，给这些票各算一份轻量结果
++   （只有价格、状态、财报日、成交量分布；不拉期权链，不查 8-K 和内部人），写进
++   `latest-*.json` 的 `extra_results`。它们不进 scanner 的邮件报告。
++3. 这边读扫描结果时把 `extra_results` 并进来（同一个代码以主名单的为准），所以加了这只票的
++   用户在自选、卡片、动态里都能看到它；价值区由用户自己填。
++
++新加的票要等下一次扫描才有数据。两边任何一边没配，一切照旧，只是这些票一直是空行。
++
+ ## 推送
+ 
+ 代码在 `app/mobile_push.py`。**默认不启动**，`MOBILE_PUSH=1` 才在服务启动时起一个轮询
+@@ -150,6 +165,7 @@ scanner 结果里的 `notes` / `csp` / `leap` / `spread` / `ladder` / `rr25` / `
+ | `MOBILE_PUBLIC_DEFAULT_ZONES` | `1` | 设成 `0` 后，非 owner 用户看不到默认价值区，只剩自己填的 |
+ | `MOBILE_TRUST_PROXY` | 空 | 设成 `1` 后限流按 `X-Forwarded-For` 认来源 IP。只有服务只能经反向代理访问时才能开（compose 里已开） |
+ | `MOBILE_CORS_ORIGINS` | 空 | 逗号分隔的来源。只有用浏览器调试 app 的网页版时才需要 |
++| `MOBILE_SCANNER_KEY` | 空（不启用） | watchlist-scanner 来取「别的用户加的票」用的密钥 |
+ | `MOBILE_PUSH` | 空（不推） | 设成 `1` 才起推送轮询 |
+ | `MOBILE_PUSH_INTERVAL` | `60` | 轮询间隔（秒），最小 10 |
+ | `EXPO_ACCESS_TOKEN` | 空 | 只有在 Expo 后台开了 enhanced push security 才需要 |
+diff --git a/tests/test_mobile_service.py b/tests/test_mobile_service.py
+index 10463d1..30aa92d 100644
+--- a/tests/test_mobile_service.py
++++ b/tests/test_mobile_service.py
+@@ -485,3 +485,60 @@ def test_company_lookup(env, monkeypatch):
+     assert d == {"ticker": "AAA", "name": None, "found": False, "in_scan": True,
+                  "table_loaded": False}
+     assert client.get("/api/m/me/watchlist", headers=h).status_code == 200
++
++
++# --------------------------------------------------------------------------
++# 别的用户加的票：给 scanner 的名单，和 scanner 算回来的结果
++# --------------------------------------------------------------------------
++
++def test_scan_tickers_needs_its_own_key(env, monkeypatch):
++    client, login, _ = env
++    a, b = login("a"), login("b")
++    client.put("/api/m/me/watchlist", json={"tickers": ["AAA", "PLTR", "SHOP"]}, headers=a)
++    client.put("/api/m/me/watchlist", json={"tickers": ["SHOP", "BBB", "NET"]}, headers=b)
++    assert client.get("/api/m/scan-tickers").status_code == 404           # 没配密钥 = 没有这个接口
++    monkeypatch.setenv("MOBILE_SCANNER_KEY", "scanner-secret")
++    assert client.get("/api/m/scan-tickers").status_code == 401
++    assert client.get("/api/m/scan-tickers", headers=a).status_code == 401   # 用户 token 不行
++    r = client.get("/api/m/scan-tickers", headers={"Authorization": "Bearer scanner-secret"})
++    # 默认名单里已有的（AAA、BBB）不要；两个人都看的排前面；只有代码，没有是谁加的
++    assert r.json() == {"tickers": ["SHOP", "NET", "PLTR"]}
++    assert "a" not in r.json() and len(r.json()) == 1
++
++
++def test_extra_results_show_up_for_users_who_added_them(env):
++    client, login, sdir = env
++    scan = json.loads((sdir / "reports" / "latest-close.json").read_text(encoding="utf-8"))
++    scan["extra_results"] = [
++        {"symbol": "PLTR", "state": "PULLBACK", "prev_state": "UPTREND", "extra": True,
++         "error": None, "earnings": "2027-02-03", "notes": [],
++         "tech": {"close": 150.0, "as_of": "2026-11-27", "change_pct": -2.0, "sma20": 160.0,
++                  "sma200": 120.0, "vs_sma20_pct": -6.2, "vs_sma200_pct": 25.0,
++                  "from_52w_high_pct": -20.0,
++                  "vp": {"3M": {"bars": 63, "partial": False, "start": "2026-08-27",
++                                "end": "2026-11-27", "low": 140.0, "high": 190.0, "poc": 165.0,
++                                "val": 155.0, "vah": 175.0, "position": "below", "close": 150.0,
++                                "dense_below": None, "dense_above": 165.0, "shares": [1, 2, 3]}}}},
++        # 同一个代码主名单里也有：以主名单的为准
++        {"symbol": "AAA", "state": "NO_DATA", "extra": True, "error": "x", "tech": None}]
++    (sdir / "reports" / "latest-close.json").write_text(json.dumps(scan), encoding="utf-8")
++    h = login("carol")
++    client.put("/api/m/me/watchlist", json={"tickers": ["AAA", "PLTR"]}, headers=h)
++    d = client.get("/api/m/me/watchlist", headers=h).json()
++    p = _row(d, "PLTR")
++    assert p["in_scan"] is True and p["close"] == 150.0 and p["state"] == "PULLBACK"
++    assert p["zone"] is None and p["earnings"] == "2027-02-03"
++    assert _row(d, "AAA")["state"] == "LEFT_ZONE"                         # 主名单的结果没被盖掉
++
++    # 自己填价值区，状态跟着重贴（150 在 140–155 里、又在 20 日线下）
++    c = client.put("/api/m/me/zones/PLTR", json={"lo": 140, "hi": 155}, headers=h).json()
++    assert c["row"]["state"] == "LEFT_ZONE" and c["row"]["zone"]["source"] == "user"
++    assert c["tech"]["vs_sma20_pct"] == -6.2
++    assert c["vp"]["3M"]["poc"] == 165.0 and c["events"] == [] and c["insider"] is None
++
++    # 动态里也有它（状态变了）；没加它的人看不到
++    kinds = {(i["kind"], i["ticker"]) for i in client.get("/api/m/feed", headers=h).json()["items"]}
++    assert ("state", "PLTR") in kinds
++    other = login("other")
++    assert "PLTR" not in client.get("/api/m/me/watchlist", headers=other).text
++    assert client.get("/api/m/company/PLTR", headers=other).json()["in_scan"] is True

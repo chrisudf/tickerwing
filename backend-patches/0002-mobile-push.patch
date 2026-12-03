@@ -1,0 +1,1178 @@
+diff --git a/app/main.py b/app/main.py
+index f0edb89..168429d 100644
+--- a/app/main.py
++++ b/app/main.py
+@@ -2,6 +2,7 @@
+ from __future__ import annotations
+ 
+ import os
++from contextlib import asynccontextmanager
+ from datetime import date
+ from pathlib import Path
+ 
+@@ -12,7 +13,18 @@ from pydantic import BaseModel, Field
+ 
+ from . import edgar
+ 
+-app = FastAPI(title="SEC Filing Downloader", version="0.1.0")
++@asynccontextmanager
++async def lifespan(_app: FastAPI):
++    # 手机推送的轮询：MOBILE_PUSH=1 才起，默认什么都不做（见 app/mobile_push.py）
++    from . import mobile_push
++    task = mobile_push.start()
++    try:
++        yield
++    finally:
++        await mobile_push.stop(task)
++
++
++app = FastAPI(title="SEC Filing Downloader", version="0.1.0", lifespan=lifespan)
+ 
+ 
+ class DownloadRequest(BaseModel):
+diff --git a/app/mobile_push.py b/app/mobile_push.py
+new file mode 100644
+index 0000000..53c9ef0
+--- /dev/null
++++ b/app/mobile_push.py
+@@ -0,0 +1,281 @@
++# -*- coding: utf-8 -*-
++"""手机推送：每分钟看一眼有没有新的扫描，按用户比出新发生的事，一份扫描一个用户只推一条。
++
++默认不启动。MOBILE_PUSH=1 才在服务启动时起轮询（只支持单进程部署 —— 多个 worker 会各推一遍）。
++
++每个用户记三样东西（mobile_store 的 push_* 表）：
++  - cursor    处理到哪一份扫描。没变就什么都不做
++  - snapshot  上一次尾盘扫描时每只票「按这个用户的价值区」的状态和位置
++  - seen      报过的事的 id（申报、内部人、止损、日历）
++
++新扫描来了以后报什么：
++  状态类    跌破 20 日线（右侧止损）/ 状态变了 / 进入价值区 / 跌破价值区下沿。
++            后三样是拿这次和 snapshot 比出来的，所以用户自己填的区间也能报「进入价值区」
++            （动态页做不到这一点：它不存历史）。只在尾盘扫描比 —— 开盘那份的状态是盘中价算的
++  申报类    近 7 天 8-K 里要紧的两档（urgent / important），没报过的
++  内部人    买入汇总的笔数或人数变了
++  日历类    财报 / 除息在 CALENDAR_DAYS 天内。默认关
++
++第一次（用户刚登记设备、还没有 cursor）只记账不推：否则一开通知就把现状当新闻全推一遍。
++用户关掉的类别照样记账，之后再打开不会补推旧事。
++
++发送走 Expo 推送服务（https://docs.expo.dev/push-notifications/sending-notifications/）。
++推送内容（代码和事件标题）会经过 Expo 的服务器。没查回执（receipts）：只处理发送当下
++返回的错误，其中 DeviceNotRegistered 的设备直接删掉。
++"""
++from __future__ import annotations
++
++import asyncio
++import logging
++import os
++import re
++from contextlib import suppress
++from datetime import date, timedelta
++
++import httpx
++
++from . import mobile_store as store
++from . import ticker_card_service as tc
++from .mobile_service import Shared, _Ctx, feed_items, snapshot_row
++from .mobile_view import RIGHT_SIDE, ZONE_STATES
++
++log = logging.getLogger("mobile_push")
++
++EXPO_URL = "https://exp.host/--/api/v2/push/send"
++BATCH = 100                 # Expo 一次请求最多 100 条
++CALENDAR_DAYS = 2           # 财报 / 除息提前这么多天提醒
++DIGEST_LINES = 4            # 一条通知里最多列几件事
++TIER_ORDER = {"urgent": 0, "important": 1, "headline": 2}
++TOKEN_RE = re.compile(r"^Expo(nent)?PushToken\[[A-Za-z0-9_\-]{1,200}\]$")
++
++
++def valid_token(token: str) -> bool:
++    return bool(TOKEN_RE.match(token or ""))
++
++
++def scan_key(scan: dict | None) -> str | None:
++    if not scan or not scan.get("generated_et"):
++        return None
++    return f"{scan.get('mode')}:{scan['generated_et']}"
++
++
++# --------------------------------------------------------------------------
++# 比出新发生的事（纯函数）
++# --------------------------------------------------------------------------
++
++def plan(ctx: _Ctx, prefs: dict[str, bool], st: dict) -> dict | None:
++    """这份扫描对这个用户要做什么。None = 这份已经处理过（或还没有扫描）。
++
++    返回 {"cursor", "events", "snapshot", "seen"}：events 是要推的（已按偏好过滤、要紧的在前），
++    snapshot 是要整份换上的新快照（开盘扫描为 None = 不动），seen 是要记成「报过」的 id。"""
++    key = scan_key(ctx.scan)
++    if key is None or st["cursor"] == key:
++        return None
++    closing = ctx.scan.get("mode") == "close"
++    baseline = st["cursor"] is None
++    try:
++        today = date.fromisoformat(ctx.scan["generated_et"][:10])
++    except ValueError:
++        return None
++    label = tc.STATE_LABEL.get
++
++    events: list[dict] = []
++    seen: set[str] = set()
++    stopped: set[str] = set()
++
++    def push(category, ticker, title, tier):
++        if not baseline and prefs.get(category):
++            events.append({"category": category, "ticker": ticker, "title": title, "tier": tier})
++
++    for i in feed_items(ctx):
++        kind, known = i["kind"], i["id"] in st["seen"]
++        if kind == "stop":
++            stopped.add(i["ticker"])
++            seen.add(i["id"])
++            if not known:
++                push("state", i["ticker"], "收盘跌破 20 日线，右侧状态结束", "urgent")
++        elif kind == "filing":
++            seen.add(i["id"])
++            if not known and i["tier"] in ("urgent", "important"):
++                push("filing", i["ticker"], i["title"], i["tier"])
++        elif kind == "insider":
++            seen.add(i["id"])
++            if not known:
++                push("insider", i["ticker"], i["title"], i["tier"])
++        elif kind in ("earnings", "exdiv"):
++            try:
++                due = date.fromisoformat(i["date"] or "") <= today + timedelta(days=CALENDAR_DAYS)
++            except ValueError:
++                due = False
++            if due:                     # 还没到提醒窗口的先不记，到了再报
++                seen.add(i["id"])
++                if not known:
++                    push("calendar", i["ticker"], f"{i['title']} {i['date'][5:]}", "headline")
++
++    snapshot = None
++    if closing:
++        snapshot = {t: snapshot_row(ctx.row(t)) for t in ctx.tickers if t in ctx.results}
++        for t, now in snapshot.items():
++            was = st["snapshot"].get(t)
++            if not was:                 # 新加进名单的票：只记，不报
++                continue
++            changed = bool(was["state"] and now["state"] and was["state"] != now["state"])
++            if changed and t not in stopped:
++                push("state", t, f"{label(was['state'], was['state'])} → "
++                                 f"{label(now['state'], now['state'])}",
++                     "important" if now["state"] in ZONE_STATES + RIGHT_SIDE else "headline")
++            # 位置变化只在「上一次也有价值区」时才算：区间是刚填 / 刚改的不算行情变化
++            if now["where"] == "below" and was["where"] in ("above", "in"):
++                push("state", t, "跌破价值区下沿", "important")
++            elif now["where"] == "in" and was["where"] == "above" and not changed:
++                push("state", t, "进入价值区", "important")
++
++    events.sort(key=lambda e: TIER_ORDER.get(e["tier"], 3))
++    return {"cursor": key, "events": events, "snapshot": snapshot, "seen": seen}
++
++
++def digest(events: list[dict], scan: dict) -> dict:
++    """多件事合成一条通知。一件事点进去是那只票，多件事点进去是动态页。"""
++    if len(events) == 1:
++        e = events[0]
++        title, body, url = e["ticker"], e["title"], f"/ticker/{e['ticker']}"
++    else:
++        mode = "尾盘" if scan.get("mode") == "close" else "开盘"
++        title = f"{mode}扫描：{len(events)} 件新事"
++        lines = [f"{e['ticker']} {e['title']}" for e in events[:DIGEST_LINES]]
++        if len(events) > DIGEST_LINES:
++            lines.append(f"…还有 {len(events) - DIGEST_LINES} 件")
++        body, url = "\n".join(lines), "/feed"
++    msg = {"title": title, "body": body, "data": {"url": url},
++           "sound": "default", "channelId": "default"}
++    if any(e["tier"] == "urgent" for e in events):
++        msg["priority"] = "high"
++    return msg
++
++
++# --------------------------------------------------------------------------
++# 发送
++# --------------------------------------------------------------------------
++
++async def _post(messages: list[dict]) -> tuple[int, dict]:
++    headers = {"accept": "application/json", "content-type": "application/json"}
++    token = os.environ.get("EXPO_ACCESS_TOKEN", "").strip()
++    if token:                            # 只有在 Expo 后台开了 enhanced push security 才需要
++        headers["authorization"] = f"Bearer {token}"
++    async with httpx.AsyncClient(timeout=15) as client:
++        r = await client.post(EXPO_URL, json=messages, headers=headers)
++    try:
++        return r.status_code, r.json()
++    except ValueError:
++        return r.status_code, {}
++
++
++async def send(messages: list[dict], post=_post) -> dict:
++    """发一批。返回 {"retry": 整批稍后重试吗, "dead": [失效的 token], "errors": [说明]}。
++
++    retry 只在「这次根本没送到 Expo」时为 True（网络不通 / 429 / 5xx）；Expo 明确拒绝的
++    （别的 4xx）和单条失败不重试 —— 重试只会再失败一遍。"""
++    out = {"retry": False, "dead": [], "errors": []}
++    for start in range(0, len(messages), BATCH):
++        chunk = messages[start:start + BATCH]
++        try:
++            status, body = await post(chunk)
++        except (httpx.HTTPError, OSError) as e:
++            out["retry"] = True
++            out["errors"].append(f"连不上推送服务: {type(e).__name__}")
++            continue
++        if status == 429 or status >= 500:
++            out["retry"] = True
++            out["errors"].append(f"推送服务暂时不可用 ({status})")
++            continue
++        if status != 200:
++            codes = ", ".join(str(e.get("code")) for e in body.get("errors", [])) or "无说明"
++            out["errors"].append(f"推送服务拒绝了请求 ({status}: {codes})")
++            continue
++        tickets = body.get("data")
++        if not isinstance(tickets, list):
++            tickets = [tickets] if isinstance(tickets, dict) else []
++        for msg, ticket in zip(chunk, tickets):      # 回执和消息同序
++            if ticket.get("status") == "ok":
++                continue
++            code = (ticket.get("details") or {}).get("error")
++            if code == "DeviceNotRegistered":
++                out["dead"].append(msg["to"])
++            else:
++                out["errors"].append(f"{code or '未知错误'}: {ticket.get('message')}")
++    return out
++
++
++# --------------------------------------------------------------------------
++# 轮询
++# --------------------------------------------------------------------------
++
++def _prepare(user: dict, shared: Shared) -> tuple[dict | None, list[dict]]:
++    ctx = _Ctx(user, shared)
++    p = plan(ctx, store.get_prefs(user["id"]), store.get_push_state(user["id"]))
++    if p is None or not p["events"]:
++        return p, []
++    msg = digest(p["events"], shared.scan)
++    return p, [{"to": d["token"], **msg} for d in store.get_devices(user["id"])]
++
++
++def _commit(user: dict, p: dict) -> None:
++    store.save_push_state(user["id"], cursor=p["cursor"], snapshot=p["snapshot"], seen=p["seen"])
++
++
++async def tick(post=_post) -> int:
++    """处理一轮，返回这一轮推出去的通知条数（一台设备算一条）。"""
++    shared = await asyncio.to_thread(Shared)
++    if scan_key(shared.scan) is None:
++        return 0
++    sent = 0
++    for user in await asyncio.to_thread(store.users_with_devices):
++        try:
++            p, messages = await asyncio.to_thread(_prepare, user, shared)
++            if p is None:
++                continue
++            if messages:
++                result = await send(messages, post)
++                for token in result["dead"]:
++                    await asyncio.to_thread(store.remove_device, token)
++                for err in result["errors"]:
++                    log.warning("推送给 %s: %s", user["name"], err)
++                if result["retry"]:
++                    continue            # 不记账，下一轮整份重来
++                sent += len(messages) - len(result["dead"])
++            await asyncio.to_thread(_commit, user, p)
++        except Exception:  # noqa: BLE001 —— 一个用户出错不能拖住别的用户
++            log.exception("推送轮询处理用户 %s 失败", user["name"])
++    return sent
++
++
++async def run_forever(interval: float) -> None:
++    while True:
++        try:
++            await tick()
++        except Exception:  # noqa: BLE001 —— 轮询不能因为一轮出错就停
++            log.exception("推送轮询这一轮失败")
++        await asyncio.sleep(interval)
++
++
++def enabled() -> bool:
++    return os.environ.get("MOBILE_PUSH", "").strip().lower() in ("1", "true", "yes")
++
++
++def start() -> asyncio.Task | None:
++    """服务启动时调用；没开 MOBILE_PUSH 就不起。"""
++    if not enabled():
++        return None
++    try:
++        interval = max(10.0, float(os.environ.get("MOBILE_PUSH_INTERVAL", "60")))
++    except ValueError:
++        interval = 60.0
++    log.info("推送轮询已启动，每 %.0f 秒一轮", interval)
++    return asyncio.get_running_loop().create_task(run_forever(interval))
++
++
++async def stop(task: asyncio.Task | None) -> None:
++    if task is not None:
++        task.cancel()
++        with suppress(asyncio.CancelledError):
++            await task
+diff --git a/app/mobile_service.py b/app/mobile_service.py
+index 7acda3e..7e686e7 100644
+--- a/app/mobile_service.py
++++ b/app/mobile_service.py
+@@ -9,6 +9,10 @@
+     DELETE /api/m/me/zones/{ticker}     清掉自己填的，回到默认区间
+     GET    /api/m/ticker/{ticker}       个股卡片
+     GET    /api/m/feed                  动态页（最近一份开盘 / 尾盘扫描里和我名单有关的事）
++    GET    /api/m/me/notify             推送：服务器开没开、我登记了几台设备、各类别的开关
++    PUT    /api/m/me/notify             改类别开关 {"state": bool, "filing": .., "insider": .., "calendar": ..}
++    PUT    /api/m/me/devices            登记这台设备 {"token": "ExponentPushToken[..]", "platform": "ios"}
++    DELETE /api/m/me/devices/{token}    注销这台设备（退出登录时调）
+ 
+ 登录：请求头 Authorization: Bearer <token>，token 用 `python -m app.mobile_store` 发。
+ 站点前面的 Caddy basic_auth 要对 /api/m/* 放行（一个请求只能带一个 Authorization）。
+@@ -100,19 +104,27 @@ def _scan_meta(scan: dict | None) -> dict | None:
+     }
+ 
+ 
+-class _Ctx:
+-    """一次请求里要用到的全部输入，各读一次。"""
++class Shared:
++    """和用户无关的输入：scanner 配置、最近一份扫描、PE 批量表。各读一次，
++    推送轮询时多个用户共用一份。"""
+ 
+-    def __init__(self, user: dict, scanner_dir: Path | None = None,
+-                 pe_dir: Path | None = None):
+-        sdir = scanner_dir or tc.SCANNER_DIR
+-        self.user = user
+-        self.sdir = sdir
+-        self.cfg = _config(sdir)
+-        self.scan = tc._latest_scan(sdir)
++    def __init__(self, scanner_dir: Path | None = None, pe_dir: Path | None = None):
++        self.sdir = scanner_dir or tc.SCANNER_DIR
++        self.cfg = _config(self.sdir)
++        self.scan = tc._latest_scan(self.sdir)
+         self.results = {r.get("symbol"): r for r in (self.scan or {}).get("results", [])}
+         f = pe_rank_service.latest_file(pe_dir)
+         self.pe = tc._read_json(f) if f else None
++
++
++class _Ctx:
++    """一个用户看到的东西：共享输入 + 这个用户的名单和价值区。"""
++
++    def __init__(self, user: dict, shared: Shared | None = None):
++        shared = shared or Shared()
++        self.user = user
++        self.sdir, self.cfg, self.scan = shared.sdir, shared.cfg, shared.scan
++        self.results, self.pe = shared.results, shared.pe
+         self.user_zones = store.get_zones(user["id"])
+         self.allow_default = _defaults_allowed(user)
+         own = store.get_watchlist(user["id"])
+@@ -163,6 +175,21 @@ class _Ctx:
+                 "rows": [self.row(t) for t in self.tickers]}
+ 
+ 
++def snapshot_row(row: dict) -> dict:
++    """推送轮询记的那一小份：这只票按这个用户的价值区的状态和位置。"""
++    return {"state": row["state"], "where": (row["zone_pos"] or {}).get("where")}
++
++
++def _resnapshot(ctx: _Ctx, ticker: str) -> None:
++    """用户改了一只票的价值区之后，把推送快照里这只票对齐到新区间。
++
++    不对齐的话，下一次尾盘会把「区间变了导致的标签变化」当成行情变化推出去。
++    最近一份不是尾盘扫描时（状态是盘中价算的）直接删掉这一行：下次尾盘只重新记，不报。"""
++    closing = (ctx.scan or {}).get("mode") == "close"
++    row = snapshot_row(ctx.row(ticker)) if closing and ticker in ctx.results else None
++    store.set_snapshot_row(ctx.user["id"], ticker, row)
++
++
+ # --------------------------------------------------------------------------
+ # 动态
+ # --------------------------------------------------------------------------
+@@ -188,9 +215,12 @@ def feed_items(ctx: _Ctx) -> list[dict]:
+         return []
+     items: list[dict] = []
+ 
+-    def add(kind, ticker, day, title, *, detail=None, tier="headline", url=None, key=""):
+-        items.append({"id": f"{kind}:{ticker}:{day}:{key}", "kind": kind, "ticker": ticker,
+-                      "date": day, "title": title, "detail": detail, "tier": tier, "url": url})
++    def add(kind, ticker, day, title, *, detail=None, tier="headline", url=None, key="",
++            ident=None):
++        # id 对同一件事要跨扫描不变 —— 推送靠它判断「这件事报过没有」
++        items.append({"id": ident or f"{kind}:{ticker}:{day}:{key}", "kind": kind,
++                      "ticker": ticker, "date": day, "title": title, "detail": detail,
++                      "tier": tier, "url": url})
+ 
+     for t in ctx.tickers:
+         res = ctx.results.get(t)
+@@ -231,7 +261,9 @@ def feed_items(ctx: _Ctx) -> list[dict]:
+             add("insider", t, day,
+                 f"近 {ins.get('window_days')} 天 {ins.get('n_buyers')} 名内部人买入"
+                 + (f"，合计 ${value / 1e6:.1f}M" if value else ""),
+-                tier="important" if ins.get("cluster") else "headline")
++                tier="important" if ins.get("cluster") else "headline",
++                # 汇总是滚动窗口，天天都在；只有笔数或人数变了才算新的一件事
++                ident=f"insider:{t}:{ins.get('n')}:{ins.get('n_buyers')}")
+ 
+         if _soon(row["earnings"], today):
+             add("earnings", t, row["earnings"], "财报")
+@@ -284,6 +316,18 @@ class ZoneBody(BaseModel):
+     hi: float
+ 
+ 
++class NotifyBody(BaseModel):
++    state: bool | None = None
++    filing: bool | None = None
++    insider: bool | None = None
++    calendar: bool | None = None
++
++
++class DeviceBody(BaseModel):
++    token: str
++    platform: str
++
++
+ @router.get("/me")
+ def me(user: dict = Depends(current_user)):
+     ctx = _Ctx(user)
+@@ -318,14 +362,18 @@ def put_zone(ticker: str, body: ZoneBody, user: dict = Depends(current_user)):
+     if z is None:
+         raise edgar.EdgarError(400, "价值区要两个正数，下沿小于上沿")
+     store.set_zone(user["id"], ticker, z[0], z[1], date.today().isoformat())
+-    return card(_Ctx(user), ticker)
++    ctx = _Ctx(user)
++    _resnapshot(ctx, ticker)
++    return card(ctx, ticker)
+ 
+ 
+ @router.delete("/me/zones/{ticker}")
+ def delete_zone(ticker: str, user: dict = Depends(current_user)):
+     ticker = validate_ticker(ticker)
+     store.delete_zone(user["id"], ticker)
+-    return card(_Ctx(user), ticker)
++    ctx = _Ctx(user)
++    _resnapshot(ctx, ticker)
++    return card(ctx, ticker)
+ 
+ 
+ @router.get("/ticker/{ticker}")
+@@ -337,3 +385,43 @@ def ticker_card(ticker: str, user: dict = Depends(current_user)):
+ def feed(user: dict = Depends(current_user)):
+     ctx = _Ctx(user)
+     return {"scan": _scan_meta(ctx.scan), "items": feed_items(ctx)}
++
++
++# --------------------------------------------------------------------------
++# 推送：设备和类别开关（轮询和发送在 mobile_push.py）
++# --------------------------------------------------------------------------
++
++def _notify(user: dict) -> dict:
++    from . import mobile_push       # 轮询模块反过来依赖本模块，这里用到时再引
++    return {"server_enabled": mobile_push.enabled(),
++            "devices": len(store.get_devices(user["id"])),
++            "prefs": store.get_prefs(user["id"])}
++
++
++@router.get("/me/notify")
++def get_notify(user: dict = Depends(current_user)):
++    return _notify(user)
++
++
++@router.put("/me/notify")
++def put_notify(body: NotifyBody, user: dict = Depends(current_user)):
++    store.set_prefs(user["id"], body.model_dump())
++    return _notify(user)
++
++
++@router.put("/me/devices")
++def put_device(body: DeviceBody, user: dict = Depends(current_user)):
++    from . import mobile_push
++    token = body.token.strip()
++    if not mobile_push.valid_token(token):
++        raise edgar.EdgarError(400, "推送 token 格式不对")
++    if body.platform not in ("ios", "android"):
++        raise edgar.EdgarError(400, "platform 只能是 ios 或 android")
++    store.add_device(user["id"], token, body.platform)
++    return _notify(user)
++
++
++@router.delete("/me/devices/{token}")
++def delete_device(token: str, user: dict = Depends(current_user)):
++    store.remove_device(token, uid=user["id"])
++    return _notify(user)
+diff --git a/app/mobile_store.py b/app/mobile_store.py
+index 3d238cc..ae5c7a4 100644
+--- a/app/mobile_store.py
++++ b/app/mobile_store.py
+@@ -8,7 +8,7 @@ SQLite 一个文件（默认 jobs/mobile/mobile.db，compose 里 jobs 是持久
+ 
+     python -m app.mobile_store add-user carol --owner   # 打印一次 token，之后查不回来
+     python -m app.mobile_store new-token carol          # 再发一个（换手机 / 丢了）
+-    python -m app.mobile_store revoke-tokens carol      # 作废这个用户的全部 token
++    python -m app.mobile_store revoke-tokens carol      # 作废这个用户的全部 token，并删掉他的推送设备
+     python -m app.mobile_store list-users
+ 
+ token 只存 SHA-256，库被拿走也登不进来。
+@@ -53,8 +53,46 @@ CREATE TABLE IF NOT EXISTS zones (
+     updated TEXT NOT NULL,
+     PRIMARY KEY (user_id, ticker)
+ );
++-- 推送：一台设备一行。token 是主键 —— 同一台手机换了登录用户，这一行跟着换人
++CREATE TABLE IF NOT EXISTS devices (
++    token    TEXT PRIMARY KEY,
++    user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
++    platform TEXT NOT NULL,
++    updated  REAL NOT NULL
++);
++CREATE TABLE IF NOT EXISTS notify_prefs (
++    user_id  INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
++    state    INTEGER NOT NULL,
++    filing   INTEGER NOT NULL,
++    insider  INTEGER NOT NULL,
++    calendar INTEGER NOT NULL
++);
++-- 推送轮询的记账：处理到哪一份扫描、上一次尾盘每只票的状态和位置、哪些事已经报过
++CREATE TABLE IF NOT EXISTS push_cursor (
++    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
++    scan    TEXT NOT NULL
++);
++CREATE TABLE IF NOT EXISTS push_snapshot (
++    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
++    ticker     TEXT NOT NULL,
++    state      TEXT,
++    zone_where TEXT,
++    PRIMARY KEY (user_id, ticker)
++);
++CREATE TABLE IF NOT EXISTS push_seen (
++    user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
++    event_id TEXT NOT NULL,
++    created  REAL NOT NULL,
++    PRIMARY KEY (user_id, event_id)
++);
+ """
+ 
++PREF_KEYS = ("state", "filing", "insider", "calendar")
++# 日历（财报 / 除息）默认不推：它是已知的日程，不是新发生的事
++PREF_DEFAULTS = {"state": True, "filing": True, "insider": True, "calendar": False}
++MAX_DEVICES = 10
++SEEN_KEEP_DAYS = 90
++
+ 
+ def db_path() -> Path:
+     return Path(os.environ.get("MOBILE_DB") or ROOT / "jobs" / "mobile" / "mobile.db")
+@@ -110,7 +148,11 @@ def new_token(name: str, *, path: Path | None = None) -> str:
+ 
+ 
+ def revoke_tokens(name: str, *, path: Path | None = None) -> int:
++    """作废这个用户的全部登录 token，并删掉他登记的推送设备 —— 手机丢了的时候用，
++    登不进来的同时也不该再收到通知。"""
+     with connect(path) as con:
++        con.execute("DELETE FROM devices WHERE user_id = (SELECT id FROM users WHERE name = ?)",
++                    (name.strip(),))
+         return con.execute(
+             "DELETE FROM tokens WHERE user_id = (SELECT id FROM users WHERE name = ?)",
+             (name.strip(),)).rowcount
+@@ -200,6 +242,115 @@ def delete_zone(uid: int, ticker: str, *, path: Path | None = None) -> None:
+         con.execute("DELETE FROM zones WHERE user_id = ? AND ticker = ?", (uid, ticker))
+ 
+ 
++# --------------------------------------------------------------------------
++# 推送：设备和通知偏好
++# --------------------------------------------------------------------------
++
++def add_device(uid: int, token: str, platform: str, *, path: Path | None = None) -> int:
++    """登记一台设备（已存在就更新，换了用户就换人），返回这个用户现在有几台。"""
++    with connect(path) as con:
++        con.execute(
++            "INSERT INTO devices (token, user_id, platform, updated) VALUES (?, ?, ?, ?) "
++            "ON CONFLICT (token) DO UPDATE SET user_id = excluded.user_id, "
++            "platform = excluded.platform, updated = excluded.updated",
++            (token, uid, platform, time.time()))
++        # 超了就丢最久没更新的（换过很多台手机、旧 token 又没被推送服务判失效）
++        con.execute(
++            "DELETE FROM devices WHERE user_id = ? AND token NOT IN "
++            "(SELECT token FROM devices WHERE user_id = ? ORDER BY updated DESC LIMIT ?)",
++            (uid, uid, MAX_DEVICES))
++        return con.execute("SELECT COUNT(*) FROM devices WHERE user_id = ?", (uid,)).fetchone()[0]
++
++
++def remove_device(token: str, *, uid: int | None = None, path: Path | None = None) -> int:
++    """删一台设备。uid 给了就只删这个用户名下的（接口用）；不给是推送服务判它失效时用。"""
++    with connect(path) as con:
++        if uid is None:
++            return con.execute("DELETE FROM devices WHERE token = ?", (token,)).rowcount
++        return con.execute("DELETE FROM devices WHERE token = ? AND user_id = ?",
++                           (token, uid)).rowcount
++
++
++def get_devices(uid: int, *, path: Path | None = None) -> list[dict]:
++    with connect(path) as con:
++        return [dict(r) for r in con.execute(
++            "SELECT token, platform FROM devices WHERE user_id = ? ORDER BY updated", (uid,))]
++
++
++def users_with_devices(*, path: Path | None = None) -> list[dict]:
++    with connect(path) as con:
++        rows = con.execute(
++            "SELECT u.id, u.name, u.is_owner FROM users u "
++            "WHERE EXISTS (SELECT 1 FROM devices d WHERE d.user_id = u.id) ORDER BY u.id").fetchall()
++    return [{"id": r["id"], "name": r["name"], "is_owner": bool(r["is_owner"])} for r in rows]
++
++
++def get_prefs(uid: int, *, path: Path | None = None) -> dict[str, bool]:
++    with connect(path) as con:
++        row = con.execute("SELECT state, filing, insider, calendar FROM notify_prefs "
++                          "WHERE user_id = ?", (uid,)).fetchone()
++    return {k: bool(row[k]) for k in PREF_KEYS} if row else dict(PREF_DEFAULTS)
++
++
++def set_prefs(uid: int, changes: dict[str, bool], *, path: Path | None = None) -> dict[str, bool]:
++    """只改给了的那几项，其余保持。"""
++    prefs = {**get_prefs(uid, path=path),
++             **{k: bool(v) for k, v in changes.items() if k in PREF_KEYS and v is not None}}
++    with connect(path) as con:
++        con.execute(
++            "INSERT INTO notify_prefs (user_id, state, filing, insider, calendar) "
++            "VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id) DO UPDATE SET state = excluded.state, "
++            "filing = excluded.filing, insider = excluded.insider, calendar = excluded.calendar",
++            (uid, *(int(prefs[k]) for k in PREF_KEYS)))
++    return prefs
++
++
++# --------------------------------------------------------------------------
++# 推送：轮询的记账
++# --------------------------------------------------------------------------
++
++def get_push_state(uid: int, *, path: Path | None = None) -> dict:
++    """{"cursor": 处理到的那份扫描 | None, "snapshot": {ticker: {state, where}}, "seen": {id}}"""
++    with connect(path) as con:
++        cur = con.execute("SELECT scan FROM push_cursor WHERE user_id = ?", (uid,)).fetchone()
++        snap = con.execute("SELECT ticker, state, zone_where FROM push_snapshot "
++                           "WHERE user_id = ?", (uid,)).fetchall()
++        seen = con.execute("SELECT event_id FROM push_seen WHERE user_id = ?", (uid,)).fetchall()
++    return {"cursor": cur["scan"] if cur else None,
++            "snapshot": {r["ticker"]: {"state": r["state"], "where": r["zone_where"]}
++                         for r in snap},
++            "seen": {r["event_id"] for r in seen}}
++
++
++def save_push_state(uid: int, *, cursor: str, snapshot: dict[str, dict] | None,
++                    seen: set[str], path: Path | None = None) -> None:
++    """一次事务里记下：处理到哪份扫描、新报过的事、（给了才换）整份快照。"""
++    now = time.time()
++    with connect(path) as con:
++        con.execute("INSERT INTO push_cursor (user_id, scan) VALUES (?, ?) "
++                    "ON CONFLICT (user_id) DO UPDATE SET scan = excluded.scan", (uid, cursor))
++        con.executemany("INSERT OR IGNORE INTO push_seen (user_id, event_id, created) "
++                        "VALUES (?, ?, ?)", [(uid, e, now) for e in seen])
++        con.execute("DELETE FROM push_seen WHERE user_id = ? AND created < ?",
++                    (uid, now - SEEN_KEEP_DAYS * 86400))
++        if snapshot is not None:
++            con.execute("DELETE FROM push_snapshot WHERE user_id = ?", (uid,))
++            con.executemany(
++                "INSERT INTO push_snapshot (user_id, ticker, state, zone_where) VALUES (?, ?, ?, ?)",
++                [(uid, t, v.get("state"), v.get("where")) for t, v in snapshot.items()])
++
++
++def set_snapshot_row(uid: int, ticker: str, row: dict | None, *,
++                     path: Path | None = None) -> None:
++    """改一只票的快照；row=None 是删掉（下一次尾盘只重新记，不报变化）。"""
++    with connect(path) as con:
++        con.execute("DELETE FROM push_snapshot WHERE user_id = ? AND ticker = ?", (uid, ticker))
++        if row is not None:
++            con.execute(
++                "INSERT INTO push_snapshot (user_id, ticker, state, zone_where) VALUES (?, ?, ?, ?)",
++                (uid, ticker, row.get("state"), row.get("where")))
++
++
+ # --------------------------------------------------------------------------
+ # 命令行
+ # --------------------------------------------------------------------------
+diff --git a/docs/mobile-api.md b/docs/mobile-api.md
+index 81b9e55..14f0366 100644
+--- a/docs/mobile-api.md
++++ b/docs/mobile-api.md
+@@ -18,6 +18,10 @@
+ | DELETE | `/api/m/me/zones/{ticker}` | 清掉自己填的，回到默认区间 |
+ | GET | `/api/m/ticker/{ticker}` | 个股卡片 |
+ | GET | `/api/m/feed` | 动态：最近一份扫描里和我名单有关的事 |
++| GET | `/api/m/me/notify` | 推送：服务器开没开、我登记了几台设备、各类别开关 |
++| PUT | `/api/m/me/notify` | 改类别开关，只改给了的项 `{"calendar": true}` |
++| PUT | `/api/m/me/devices` | 登记这台设备 `{"token": "ExponentPushToken[..]", "platform": "ios"}` |
++| DELETE | `/api/m/me/devices/{token}` | 注销这台设备 |
+ 
+ 请求头带 `Authorization: Bearer <token>`，没有或不对一律 401。
+ 
+@@ -28,7 +32,7 @@
+ ```bash
+ python -m app.mobile_store add-user carol --owner   # 打印一次 token，之后查不回来
+ python -m app.mobile_store new-token carol          # 再发一个
+-python -m app.mobile_store revoke-tokens carol      # 作废这个用户的全部 token
++python -m app.mobile_store revoke-tokens carol      # 作废这个用户的全部 token，并删掉他的推送设备
+ python -m app.mobile_store list-users
+ ```
+ 
+@@ -46,6 +50,35 @@ python -m app.mobile_store list-users
+   和 `scanner.next_state` 同一套判定。**改 scanner 的状态机或 `zone_position` 文案时要同步改
+   `mobile_view.py`。**
+ 
++## 推送
++
++代码在 `app/mobile_push.py`。**默认不启动**，`MOBILE_PUSH=1` 才在服务启动时起一个轮询
++（每分钟一轮）。只支持单进程部署，多个 worker 会各推一遍。
++
++每来一份新扫描，按用户比出新发生的事，**一个用户一份扫描只推一条**：一件事时标题是代码、
++点进去是那只票；多件事时合成「尾盘扫描：N 件新事」、点进去是动态页。
++
++| 类别 | 报什么 | 默认 |
++|---|---|---|
++| `state` | 跌破 20 日线（右侧止损）、状态变了、进入价值区、跌破价值区下沿 | 开 |
++| `filing` | 近 7 天 8-K 里要紧的两档 | 开 |
++| `insider` | 内部人买入汇总的笔数或人数变了 | 开 |
++| `calendar` | 财报 / 除息在 2 天内 | 关 |
++
++几条规则：
++
++- 状态和价值区位置是拿这次尾盘和**上一次尾盘记下的快照**比出来的，按用户自己的价值区算。
++  所以自己填的区间也能报「进入价值区」（动态页不存历史，做不到）。开盘扫描不比状态。
++- 用户刚登记设备的第一轮只记账不推。
++- 用户关掉的类别照样记账，之后打开不补推旧事。
++- 用户改了某只票的价值区，快照里这只票当场对齐到新区间，不会把「改区间导致的标签变化」
++  当成行情推出去。
++- Expo 说设备失效（`DeviceNotRegistered`）就删掉这台设备。网络不通、429、5xx 不记账，
++  下一轮整份重来；Expo 明确拒绝的请求不重试。
++
++发送走 Expo 推送服务，不需要密钥（除非在 Expo 后台开了 enhanced push security，那时配
++`EXPO_ACCESS_TOKEN`）。**通知内容（代码和事件标题）会经过 Expo 的服务器。**
++
+ ## 不往外给的东西
+ 
+ scanner 结果里的 `notes` / `csp` / `leap` / `spread` / `ladder` / `rr25` / `optflow`、市场状态里的
+@@ -59,6 +92,9 @@ scanner 结果里的 `notes` / `csp` / `leap` / `spread` / `ladder` / `rr25` / `
+ | `MOBILE_DB` | `jobs/mobile/mobile.db` | 用户库路径 |
+ | `MOBILE_PUBLIC_DEFAULT_ZONES` | `1` | 设成 `0` 后，非 owner 用户看不到默认价值区，只剩自己填的 |
+ | `MOBILE_CORS_ORIGINS` | 空 | 逗号分隔的来源。只有用浏览器调试 app 的网页版时才需要 |
++| `MOBILE_PUSH` | 空（不推） | 设成 `1` 才起推送轮询 |
++| `MOBILE_PUSH_INTERVAL` | `60` | 轮询间隔（秒），最小 10 |
++| `EXPO_ACCESS_TOKEN` | 空 | 只有在 Expo 后台开了 enhanced push security 才需要 |
+ 
+ ## 部署要改的一处
+ 
+@@ -83,4 +119,6 @@ handle {
+ 
+ - 动态不存历史，换一份扫描就换一批。
+ - 用户自己填的价值区没有「上一次的位置」可比，所以「进入价值区」这类事件只有默认区间能报。
+-- 没有推送，没有注册，没有限流（token 是 32 字节随机数，暴力猜不现实，但上架前要加限流）。
++- 没有注册，没有限流（token 是 32 字节随机数，暴力猜不现实，但上架前要加限流）。
++- 推送没查 Expo 的回执（receipts），只处理发送当下返回的错误；送没送到手机不知道。
++- 推送没有静音时段。尾盘扫描落在布里斯班早上 6–7 点。
+diff --git a/tests/test_mobile_push.py b/tests/test_mobile_push.py
+new file mode 100644
+index 0000000..31de7ad
+--- /dev/null
++++ b/tests/test_mobile_push.py
+@@ -0,0 +1,402 @@
++# -*- coding: utf-8 -*-
++"""手机推送：设备登记、类别开关、比出新事件、合成一条通知、发送失败的处理。
++
++发送函数全部是假的（不联网）。假 scanner 目录和用户库沿用 test_mobile_service 的 env。
++"""
++import asyncio
++
++import httpx
++import pytest
++
++from app import mobile_push as push
++from app import mobile_store as store
++from tests.test_mobile_service import SECRET, _res, _write_scan, env  # noqa: F401 —— env 是 fixture
++
++TOKEN_A = "ExponentPushToken[aaaaaaaaaaaaaaaaaaaaaa]"
++TOKEN_B = "ExponentPushToken[bbbbbbbbbbbbbbbbbbbbbb]"
++DAY1 = "2026-11-27T16:00:00-05:00"
++DAY2 = "2026-11-30T16:00:00-05:00"
++DAY3 = "2026-12-01T16:00:00-05:00"
++
++FILING = {"8k": {"events": [{"tier": "urgent", "form": "8-K", "filed": "2026-11-30",
++                             "labels": [["", "重述", "urgent"]], "snippet": SECRET,
++                             "url": "https://www.sec.gov/y.htm"}]}}
++INSIDER = {"insider": {"summary": {"n": 2, "n_buyers": 2, "value": 2.5e6, "cluster": True,
++                                   "window_days": 180}}}
++
++
++class FakeExpo:
++    """记下每次请求；默认全部成功，可以指定 HTTP 状态、某个 token 的错误或直接抛异常。"""
++
++    def __init__(self):
++        self.calls: list[list[dict]] = []
++        self.status = 200
++        self.errors: dict[str, str] = {}
++        self.exc: Exception | None = None
++
++    async def __call__(self, messages):
++        self.calls.append(messages)
++        if self.exc:
++            raise self.exc
++        if self.status != 200:
++            return self.status, {"errors": [{"code": "X", "message": "x"}]}
++        return 200, {"data": [
++            {"status": "error", "message": "m", "details": {"error": self.errors[m["to"]]}}
++            if m["to"] in self.errors else {"status": "ok", "id": "t"} for m in messages]}
++
++    @property
++    def sent(self) -> list[dict]:
++        return [m for call in self.calls for m in call]
++
++
++def _tick(expo) -> int:
++    return asyncio.run(push.tick(post=expo))
++
++
++def _quiet(sdir, generated, *rows):
++    """一份没有财报 / 申报 / 内部人的尾盘扫描：只有状态和价格。"""
++    _write_scan(sdir, [_res(sym, state, close, prev=prev, earnings=None, **extra)
++                       for sym, state, close, prev, extra in rows], generated=generated)
++
++
++def _row(sym, state, close, prev="UPTREND", **extra):
++    return sym, state, close, prev, extra
++
++
++@pytest.fixture
++def phone(env):  # noqa: F811
++    """一个登记了一台设备、已经记过一次账（基线）的用户。"""
++    client, login, sdir = env
++    h = login("carol", owner=True)
++    _quiet(sdir, DAY1, _row("AAA", "UPTREND", 110.0), _row("BBB", "TREND", 60.0),
++           _row("IDX", "UPTREND", 500.0))
++    assert client.put("/api/m/me/devices", json={"token": TOKEN_A, "platform": "ios"},
++                      headers=h).status_code == 200
++    expo = FakeExpo()
++    assert _tick(expo) == 0 and expo.calls == []          # 第一次只记账
++    return client, h, sdir, expo
++
++
++# --------------------------------------------------------------------------
++# 设备和类别开关
++# --------------------------------------------------------------------------
++
++def test_valid_token():
++    assert push.valid_token(TOKEN_A)
++    assert push.valid_token("ExpoPushToken[abc-DEF_123]")
++    for bad in ("", "abc", "ExponentPushToken[]", "ExponentPushToken[a b]",
++                "ExponentPushToken[a]x", "x ExponentPushToken[a]", None):
++        assert not push.valid_token(bad)
++
++
++def test_register_and_remove_device(env, monkeypatch):  # noqa: F811
++    client, login, _ = env
++    a, b = login("a"), login("b")
++    assert client.get("/api/m/me/notify", headers=a).json() == {
++        "server_enabled": False, "devices": 0,
++        "prefs": {"state": True, "filing": True, "insider": True, "calendar": False}}
++    monkeypatch.setenv("MOBILE_PUSH", "1")
++    r = client.put("/api/m/me/devices", json={"token": TOKEN_A, "platform": "ios"}, headers=a)
++    assert r.json()["devices"] == 1 and r.json()["server_enabled"] is True
++    client.put("/api/m/me/devices", json={"token": TOKEN_A, "platform": "ios"}, headers=a)
++    assert client.get("/api/m/me/notify", headers=a).json()["devices"] == 1      # 重复登记不多一行
++    for body in ({"token": "nope", "platform": "ios"}, {"token": TOKEN_B, "platform": "web"}):
++        assert client.put("/api/m/me/devices", json=body, headers=a).status_code == 400
++    assert client.put("/api/m/me/devices", json={"token": TOKEN_A, "platform": "ios"}).status_code == 401
++
++    # 别人删不掉我的设备
++    client.delete(f"/api/m/me/devices/{TOKEN_A}", headers=b)
++    assert client.get("/api/m/me/notify", headers=a).json()["devices"] == 1
++    # 同一台手机换了登录用户：设备跟着换人，原用户不再收
++    client.put("/api/m/me/devices", json={"token": TOKEN_A, "platform": "ios"}, headers=b)
++    assert client.get("/api/m/me/notify", headers=a).json()["devices"] == 0
++    assert client.get("/api/m/me/notify", headers=b).json()["devices"] == 1
++    assert client.delete(f"/api/m/me/devices/{TOKEN_A}", headers=b).json()["devices"] == 0
++
++
++def test_prefs_partial_update(env):  # noqa: F811
++    client, login, _ = env
++    h = login("carol")
++    r = client.put("/api/m/me/notify", json={"calendar": True, "insider": False}, headers=h)
++    assert r.json()["prefs"] == {"state": True, "filing": True, "insider": False, "calendar": True}
++    r = client.put("/api/m/me/notify", json={"state": False}, headers=h)
++    assert r.json()["prefs"] == {"state": False, "filing": True, "insider": False, "calendar": True}
++    assert client.put("/api/m/me/notify", json={"state": "maybe"}, headers=h).status_code == 422
++
++
++def test_device_cap_keeps_newest(tmp_path):
++    db = tmp_path / "d.db"
++    uid, _ = store.add_user("a", path=db)
++    for i in range(store.MAX_DEVICES + 3):
++        store.add_device(uid, f"ExponentPushToken[t{i}]", "ios", path=db)
++    tokens = [d["token"] for d in store.get_devices(uid, path=db)]
++    assert len(tokens) == store.MAX_DEVICES and "ExponentPushToken[t0]" not in tokens
++    assert f"ExponentPushToken[t{store.MAX_DEVICES + 2}]" in tokens
++
++
++def test_revoking_tokens_also_drops_devices(tmp_path):
++    db = tmp_path / "d.db"
++    uid, _ = store.add_user("a", path=db)
++    other, _ = store.add_user("b", path=db)
++    store.add_device(uid, TOKEN_A, "ios", path=db)
++    store.add_device(other, TOKEN_B, "ios", path=db)
++    store.revoke_tokens("a", path=db)
++    assert store.get_devices(uid, path=db) == []
++    assert len(store.get_devices(other, path=db)) == 1
++
++
++def test_poller_is_off_by_default(monkeypatch):
++    monkeypatch.delenv("MOBILE_PUSH", raising=False)
++    assert push.enabled() is False
++
++    async def go():
++        return push.start()
++    assert asyncio.run(go()) is None
++
++
++# --------------------------------------------------------------------------
++# 比出新事件
++# --------------------------------------------------------------------------
++
++def test_first_scan_only_baselines_then_same_scan_is_ignored(phone):
++    _, _, _, expo = phone
++    st = store.get_push_state(1)
++    assert st["cursor"] == f"close:{DAY1}"
++    assert st["snapshot"]["AAA"] == {"state": "UPTREND", "where": "above"}
++    assert _tick(expo) == 0 and expo.calls == []          # 同一份扫描不再处理
++
++
++def test_several_events_become_one_notification(phone):
++    _, _, sdir, expo = phone
++    _quiet(sdir, DAY2,
++           _row("AAA", "LEFT_ZONE", 95.0, **FILING, **INSIDER),      # 进区 + 申报 + 内部人
++           _row("BBB", "PULLBACK", 55.0, prev="TREND"),              # 右侧止损
++           _row("IDX", "UPTREND", 505.0))                            # 没事
++    assert _tick(expo) == 1
++    (msg,) = expo.sent
++    assert msg["to"] == TOKEN_A
++    assert msg["title"] == "尾盘扫描：4 件新事"
++    lines = msg["body"].split("\n")
++    assert lines[0] in ("BBB 收盘跌破 20 日线，右侧状态结束", "AAA 8-K：重述")   # 要紧的在前
++    assert set(lines) == {"BBB 收盘跌破 20 日线，右侧状态结束", "AAA 8-K：重述",
++                          "AAA 趋势上方 → 价值区内(左侧)",
++                          "AAA 近 180 天 2 名内部人买入，合计 $2.5M"}
++    assert msg["data"] == {"url": "/feed"} and msg["priority"] == "high"
++    assert msg["sound"] == "default" and msg["channelId"] == "default"
++    assert SECRET not in str(msg)                          # 申报摘要和 scanner 的 notes 不进通知
++    # 止损当天不再另报一次「右侧持仓 → 回调中」
++    assert not any("右侧持仓" in line for line in lines)
++    assert _tick(expo) == 0 and len(expo.calls) == 1       # 报过的不再报
++
++    # 下一份扫描里申报和内部人汇总还在（7 天 / 180 天窗口），不重复报
++    _quiet(sdir, DAY3, _row("AAA", "LEFT_ZONE", 95.0, prev="LEFT_ZONE", **FILING, **INSIDER),
++           _row("BBB", "PULLBACK", 55.0, prev="PULLBACK"), _row("IDX", "UPTREND", 505.0))
++    assert _tick(expo) == 0 and len(expo.calls) == 1
++
++
++def test_single_event_opens_the_ticker(phone):
++    _, _, sdir, expo = phone
++    _quiet(sdir, DAY2, _row("AAA", "PULLBACK", 108.0), _row("BBB", "TREND", 61.0, prev="TREND"),
++           _row("IDX", "UPTREND", 500.0))
++    assert _tick(expo) == 1
++    (msg,) = expo.sent
++    assert msg["title"] == "AAA" and msg["body"] == "趋势上方 → 回调中(20日线下)"
++    assert msg["data"] == {"url": "/ticker/AAA"} and "priority" not in msg
++
++
++def test_long_digest_is_truncated(phone):
++    client, h, sdir, expo = phone
++    names = ["AAA", "BBB", "IDX", "CCC", "DDD", "EEE"]
++    client.put("/api/m/me/watchlist", json={"tickers": names}, headers=h)
++    px = {"AAA": 110.0, "BBB": 60.0, "IDX": 500.0}        # 原有三只价格不动，只看状态
++    _quiet(sdir, DAY2, _row("AAA", "UPTREND", 110.0), _row("BBB", "TREND", 60.0, prev="TREND"),
++           _row("IDX", "UPTREND", 500.0), *[_row(n, "UPTREND", 50.0) for n in names[3:]])
++    _tick(expo)                                            # 新加的票只记账
++    assert expo.calls == []
++    _quiet(sdir, DAY3, *[_row(n, "PULLBACK", px.get(n, 50.0)) for n in names])
++    assert _tick(expo) == 1
++    body = expo.sent[0]["body"].split("\n")
++    assert expo.sent[0]["title"] == "尾盘扫描：6 件新事"
++    assert len(body) == push.DIGEST_LINES + 1 and body[-1] == "…还有 2 件"
++
++
++def test_own_zone_gets_enter_and_break_events(phone):
++    client, h, sdir, expo = phone
++    client.put("/api/m/me/watchlist", json={"tickers": ["BBB"]}, headers=h)
++    client.put("/api/m/me/zones/BBB", json={"lo": 50, "hi": 58}, headers=h)     # 现价 60，在上方
++    assert store.get_push_state(1)["snapshot"]["BBB"] == {"state": "TREND", "where": "above"}
++
++    _quiet(sdir, DAY2, _row("BBB", "TREND", 57.0, prev="TREND"))    # 还在 20 日线上，但进了我的区间
++    assert _tick(expo) == 1
++    assert expo.sent[-1]["body"] == "进入价值区"
++
++    _quiet(sdir, DAY3, _row("BBB", "TREND", 49.0, prev="TREND"))    # 跌破我的下沿
++    assert _tick(expo) == 1
++    assert expo.sent[-1]["body"] == "跌破价值区下沿"
++
++    _quiet(sdir, "2026-12-02T16:00:00-05:00", _row("BBB", "TREND", 48.0, prev="TREND"))
++    assert _tick(expo) == 0                                # 一直在下面不反复报
++
++
++def test_state_change_under_own_zone_uses_own_labels(phone):
++    client, h, sdir, expo = phone
++    client.put("/api/m/me/watchlist", json={"tickers": ["IDX"]}, headers=h)
++    client.put("/api/m/me/zones/IDX", json={"lo": 450, "hi": 495}, headers=h)
++    # scanner 没有 IDX 的价值区，只会说 UPTREND → PULLBACK；按我的区间是进了区内
++    _quiet(sdir, DAY2, _row("IDX", "PULLBACK", 490.0))
++    assert _tick(expo) == 1
++    assert expo.sent[-1]["body"] == "趋势上方 → 价值区内(左侧)"
++
++
++def test_editing_a_zone_is_not_reported_as_a_market_move(phone):
++    client, h, sdir, expo = phone
++    # AAA 110，默认区间 90–100：上方。改成 105–115 后变成区内 —— 是我改的，不是行情
++    client.put("/api/m/me/zones/AAA", json={"lo": 105, "hi": 115}, headers=h)
++    _quiet(sdir, DAY2, _row("AAA", "UPTREND", 110.0), _row("BBB", "TREND", 60.0, prev="TREND"),
++           _row("IDX", "UPTREND", 500.0))
++    assert _tick(expo) == 0 and expo.calls == []
++    # 清掉回到默认，同理
++    client.delete("/api/m/me/zones/AAA", headers=h)
++    _quiet(sdir, DAY3, _row("AAA", "UPTREND", 110.0), _row("BBB", "TREND", 60.0, prev="TREND"),
++           _row("IDX", "UPTREND", 500.0))
++    assert _tick(expo) == 0 and expo.calls == []
++
++
++def test_zone_edit_during_open_scan_drops_the_row(phone):
++    client, h, sdir, expo = phone
++    _write_scan(sdir, [_res("AAA", "PULLBACK", 97.0, earnings=None)], mode="open",
++                generated="2026-11-30T09:45:00-05:00")
++    client.put("/api/m/me/zones/AAA", json={"lo": 95, "hi": 99}, headers=h)
++    assert "AAA" not in store.get_push_state(1)["snapshot"]     # 盘中状态不进快照
++    _quiet(sdir, DAY2, _row("AAA", "LEFT_ZONE", 97.0), _row("BBB", "TREND", 60.0, prev="TREND"),
++           _row("IDX", "UPTREND", 500.0))
++    _tick(expo)
++    assert not [m for m in expo.sent if "AAA" in m["title"] + m["body"]]
++
++
++def test_open_scan_reports_filings_but_not_state(phone):
++    _, _, sdir, expo = phone
++    before = store.get_push_state(1)["snapshot"]
++    _write_scan(sdir, [_res("AAA", "PULLBACK", 97.0, earnings=None, **FILING),
++                       _res("BBB", "PULLBACK", 50.0, prev="TREND", earnings=None)],
++                mode="open", generated="2026-11-30T09:45:00-05:00")
++    assert _tick(expo) == 1
++    assert expo.sent[0]["title"] == "AAA" and expo.sent[0]["body"] == "8-K：重述"
++    assert store.get_push_state(1)["snapshot"] == before        # 开盘扫描不动快照
++
++
++def test_switched_off_categories_are_recorded_not_replayed(phone):
++    client, h, sdir, expo = phone
++    client.put("/api/m/me/notify", json={"state": False, "filing": False, "insider": False},
++               headers=h)
++    _quiet(sdir, DAY2, _row("AAA", "LEFT_ZONE", 95.0, **FILING, **INSIDER),
++           _row("BBB", "PULLBACK", 55.0, prev="TREND"), _row("IDX", "UPTREND", 500.0))
++    assert _tick(expo) == 0 and expo.calls == []
++    client.put("/api/m/me/notify", json={"state": True, "filing": True, "insider": True},
++               headers=h)
++    _quiet(sdir, DAY3, _row("AAA", "LEFT_ZONE", 95.0, prev="LEFT_ZONE", **FILING, **INSIDER),
++           _row("BBB", "PULLBACK", 55.0, prev="PULLBACK"), _row("IDX", "UPTREND", 500.0))
++    assert _tick(expo) == 0 and expo.calls == []           # 关着的时候发生的事，打开后不补推
++
++
++def test_calendar_is_opt_in_and_waits_for_the_window(phone):
++    client, h, sdir, expo = phone
++    rows = lambda earnings: [_res("AAA", "UPTREND", 110.0, earnings=earnings),  # noqa: E731
++                             _res("BBB", "TREND", 60.0, prev="TREND", earnings=None),
++                             _res("IDX", "UPTREND", 500.0, earnings=None)]
++    _write_scan(sdir, rows("2026-12-02"), generated=DAY2)          # 11-30 看 12-02：两天内，但默认关
++    assert _tick(expo) == 0
++    client.put("/api/m/me/notify", json={"calendar": True}, headers=h)
++    _write_scan(sdir, rows("2026-12-02"), generated=DAY3)
++    assert _tick(expo) == 0                                # 关着时已经记过，不补推
++
++    _write_scan(sdir, rows("2026-12-10"), generated="2026-12-04T16:00:00-05:00")   # 还有 6 天：不报
++    assert _tick(expo) == 0
++    _write_scan(sdir, rows("2026-12-10"), generated="2026-12-08T16:00:00-05:00")   # 还有 2 天：报
++    assert _tick(expo) == 1
++    assert expo.sent[-1]["title"] == "AAA" and expo.sent[-1]["body"] == "财报 12-10"
++    _write_scan(sdir, rows("2026-12-10"), generated="2026-12-09T16:00:00-05:00")
++    assert _tick(expo) == 0                                # 只报一次
++
++
++def test_users_get_their_own_events(phone):
++    client, _, sdir, expo = phone
++    b = {"Authorization": f"Bearer {store.add_user('bob')[1]}"}
++    client.put("/api/m/me/watchlist", json={"tickers": ["IDX"]}, headers=b)
++    client.put("/api/m/me/devices", json={"token": TOKEN_B, "platform": "android"}, headers=b)
++    assert _tick(expo) == 0                                # bob 的基线
++    _quiet(sdir, DAY2, _row("AAA", "PULLBACK", 108.0), _row("BBB", "TREND", 60.0, prev="TREND"),
++           _row("IDX", "PULLBACK", 480.0))
++    assert _tick(expo) == 2
++    by = {m["to"]: m for m in expo.sent}
++    assert by[TOKEN_A]["title"] == "尾盘扫描：2 件新事"       # carol 看默认名单：AAA 和 IDX
++    assert by[TOKEN_B]["title"] == "IDX"                    # bob 只有 IDX
++    assert "AAA" not in str(by[TOKEN_B])
++
++
++def test_no_devices_no_work(env):  # noqa: F811
++    _, login, _ = env
++    login("carol")
++    expo = FakeExpo()
++    assert _tick(expo) == 0 and expo.calls == []
++    assert store.get_push_state(1)["cursor"] is None       # 没设备的用户不记账
++
++
++# --------------------------------------------------------------------------
++# 发送失败
++# --------------------------------------------------------------------------
++
++def _one_event(sdir, generated=DAY2):
++    _quiet(sdir, generated, _row("AAA", "PULLBACK", 108.0), _row("BBB", "TREND", 60.0, prev="TREND"),
++           _row("IDX", "UPTREND", 500.0))
++
++
++def test_dead_device_is_removed(phone):
++    client, h, sdir, expo = phone
++    client.put("/api/m/me/devices", json={"token": TOKEN_B, "platform": "android"}, headers=h)
++    expo.errors[TOKEN_A] = "DeviceNotRegistered"
++    _one_event(sdir)
++    assert _tick(expo) == 1                                # 两台里送到一台
++    assert [d["token"] for d in store.get_devices(1)] == [TOKEN_B]
++    assert store.get_push_state(1)["cursor"] == f"close:{DAY2}"
++
++
++@pytest.mark.parametrize("failure", ["500", "429", "network"])
++def test_transient_failure_is_retried_next_tick(phone, failure):
++    _, _, sdir, expo = phone
++    if failure == "network":
++        expo.exc = httpx.ConnectError("boom")
++    else:
++        expo.status = int(failure)
++    _one_event(sdir)
++    assert _tick(expo) == 0
++    assert store.get_push_state(1)["cursor"] == f"close:{DAY1}"     # 没记账
++    expo.exc, expo.status = None, 200
++    assert _tick(expo) == 1 and expo.sent[-1]["title"] == "AAA"     # 下一轮整份重来
++    assert _tick(expo) == 0
++
++
++def test_rejected_request_is_not_retried(phone):
++    _, _, sdir, expo = phone
++    expo.status = 400
++    _one_event(sdir)
++    _tick(expo)
++    assert store.get_push_state(1)["cursor"] == f"close:{DAY2}"     # 记账，不再重发同一份
++    expo.status = 200
++    assert _tick(expo) == 0 and len(expo.calls) == 1
++
++
++def test_other_ticket_errors_keep_the_device(phone):
++    _, _, sdir, expo = phone
++    expo.errors[TOKEN_A] = "MessageRateExceeded"
++    _one_event(sdir)
++    _tick(expo)
++    assert [d["token"] for d in store.get_devices(1)] == [TOKEN_A]
++
++
++def test_batches_of_100():
++    expo = FakeExpo()
++    messages = [{"to": f"ExponentPushToken[t{i}]", "title": "t", "body": "b"} for i in range(250)]
++    result = asyncio.run(push.send(messages, expo))
++    assert [len(c) for c in expo.calls] == [100, 100, 50]
++    assert result == {"retry": False, "dead": [], "errors": []}

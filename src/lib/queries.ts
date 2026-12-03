@@ -1,0 +1,280 @@
+/**
+ * 每屏一个查询。键里带服务器地址：换服务器或换账号后不会读到上一个的缓存。
+ */
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+
+import {
+  ApiError,
+  request,
+  SLOW_TIMEOUT_MS,
+  type Card,
+  type Company,
+  type Feed,
+  type Financials,
+  type Freq,
+  type Insider,
+  type Me,
+  type Notify,
+  type NotifyChanges,
+  type Offering,
+  type Segments,
+  type Session,
+  type Watchlist,
+} from '@/lib/api';
+import { disablePush, enablePush, registeredToken } from '@/lib/device';
+import { useSession } from '@/lib/session';
+
+function useAuthed(): Session {
+  const { session } = useSession();
+  if (!session) throw new Error('这个页面要登录后才能用');
+  return session;
+}
+
+const keys = {
+  me: (s: Session) => [s.serverUrl, 'me'] as const,
+  watchlist: (s: Session) => [s.serverUrl, 'watchlist'] as const,
+  feed: (s: Session) => [s.serverUrl, 'feed'] as const,
+  card: (s: Session, ticker: string) => [s.serverUrl, 'card', ticker] as const,
+  notify: (s: Session) => [s.serverUrl, 'notify'] as const,
+  financials: (s: Session, ticker: string, freq: Freq) => [s.serverUrl, 'financials', ticker, freq] as const,
+  segments: (s: Session, ticker: string, freq: Freq) => [s.serverUrl, 'segments', ticker, freq] as const,
+  insider: (s: Session, ticker: string) => [s.serverUrl, 'insider', ticker] as const,
+  offering: (s: Session, ticker: string) => [s.serverUrl, 'offering', ticker] as const,
+  thisDevice: (s: Session) => [s.serverUrl, 'this-device'] as const,
+};
+
+export function useMe() {
+  const s = useAuthed();
+  return useQuery({ queryKey: keys.me(s), queryFn: () => request<Me>(s, '/me') });
+}
+
+export function useWatchlist() {
+  const s = useAuthed();
+  return useQuery({ queryKey: keys.watchlist(s), queryFn: () => request<Watchlist>(s, '/me/watchlist') });
+}
+
+export function useFeed() {
+  const s = useAuthed();
+  return useQuery({ queryKey: keys.feed(s), queryFn: () => request<Feed>(s, '/feed') });
+}
+
+export function useCard(ticker: string) {
+  const s = useAuthed();
+  return useQuery({
+    queryKey: keys.card(s, ticker),
+    queryFn: () => request<Card>(s, `/ticker/${encodeURIComponent(ticker)}`),
+  });
+}
+
+/** 整份替换名单；传 null = 回到默认名单。名单变了，动态也跟着变。 */
+export function useSaveWatchlist() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (tickers: string[] | null) =>
+      tickers === null
+        ? request<Watchlist>(s, '/me/watchlist', { method: 'DELETE' })
+        : request<Watchlist>(s, '/me/watchlist', { method: 'PUT', body: { tickers } }),
+    onSuccess: (data) => {
+      qc.setQueryData(keys.watchlist(s), data);
+      qc.invalidateQueries({ queryKey: keys.feed(s) });
+      qc.invalidateQueries({ queryKey: [s.serverUrl, 'card'] });
+    },
+  });
+}
+
+/** 把名单的行按给定的代码顺序重排。给的顺序里没有的行丢掉，名单里没有的代码跳过。 */
+export function reorderRows(list: Watchlist, tickers: string[]): Watchlist {
+  const byTicker = new Map(list.rows.map((r) => [r.ticker, r]));
+  return { ...list, rows: tickers.flatMap((t) => byTicker.get(t) ?? []) };
+}
+
+/**
+ * 自选页拖动排序。先把本机的顺序换了（松手后列表不跳回去），再存到服务器；
+ * 没存上就退回原来的顺序。存的是整份名单，所以排过序以后名单就算「自己改过」。
+ */
+export function useReorderWatchlist() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (tickers: string[]) =>
+      request<Watchlist>(s, '/me/watchlist', { method: 'PUT', body: { tickers } }),
+    onMutate: async (tickers) => {
+      await qc.cancelQueries({ queryKey: keys.watchlist(s) });
+      const before = qc.getQueryData<Watchlist>(keys.watchlist(s));
+      if (before) qc.setQueryData<Watchlist>(keys.watchlist(s), reorderRows(before, tickers));
+      return { before };
+    },
+    onError: (_error, _tickers, context) => {
+      if (context?.before) qc.setQueryData(keys.watchlist(s), context.before);
+    },
+    onSuccess: (data) => {
+      qc.setQueryData(keys.watchlist(s), data);
+      qc.invalidateQueries({ queryKey: keys.me(s) });
+    },
+  });
+}
+
+/** 填自己的价值区；传 null = 清掉，回到默认区间。状态标签会跟着重贴。 */
+export function useSaveZone(ticker: string) {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  const path = `/me/zones/${encodeURIComponent(ticker)}`;
+  return useMutation({
+    mutationFn: (zone: { lo: number; hi: number } | null) =>
+      zone === null
+        ? request<Card>(s, path, { method: 'DELETE' })
+        : request<Card>(s, path, { method: 'PUT', body: zone }),
+    onSuccess: (data) => {
+      qc.setQueryData(keys.card(s, ticker), data);
+      qc.invalidateQueries({ queryKey: keys.watchlist(s) });
+      qc.invalidateQueries({ queryKey: keys.feed(s) });
+    },
+  });
+}
+
+export function useNotify() {
+  const s = useAuthed();
+  return useQuery({ queryKey: keys.notify(s), queryFn: () => request<Notify>(s, '/me/notify') });
+}
+
+/** 这台设备有没有登记过推送（看本机记录）。 */
+export function useThisDeviceRegistered() {
+  const s = useAuthed();
+  return useQuery({
+    queryKey: keys.thisDevice(s),
+    queryFn: async () => (await registeredToken()) !== null,
+    staleTime: 0,
+  });
+}
+
+/** 改通知类别的开关和静音时段：先在界面上改，失败再退回去。 */
+export function useSaveNotifyPrefs() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (changes: NotifyChanges) =>
+      request<Notify>(s, '/me/notify', { method: 'PUT', body: changes }),
+    onMutate: async (changes) => {
+      await qc.cancelQueries({ queryKey: keys.notify(s) });
+      const before = qc.getQueryData<Notify>(keys.notify(s));
+      if (before) {
+        const { quiet, ...prefs } = changes;
+        qc.setQueryData<Notify>(keys.notify(s), {
+          ...before,
+          prefs: { ...before.prefs, ...prefs },
+          quiet: quiet === undefined ? before.quiet : quiet,
+        });
+      }
+      return { before };
+    },
+    onError: (_error, _changes, context) => {
+      if (context?.before) qc.setQueryData(keys.notify(s), context.before);
+    },
+    onSuccess: (data) => qc.setQueryData(keys.notify(s), data),
+  });
+}
+
+/** 开 / 关这台设备的推送。 */
+export function useTogglePush() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (on: boolean) => (on ? enablePush(s) : disablePush(s)),
+    onSuccess: (data) => {
+      if (data) qc.setQueryData(keys.notify(s), data);
+      else qc.invalidateQueries({ queryKey: keys.notify(s) });
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.thisDevice(s) }),
+  });
+}
+
+/** 季度看 3 年（12 根柱），年度看 5 年。手机屏宽再多就挤了。 */
+const YEARS: Record<Freq, number> = { quarterly: 3, annual: 5 };
+// 财报一个季度才变一次，服务器自己也缓存 6 小时
+const FINANCIALS_STALE_MS = 60 * 60 * 1000;
+
+/**
+ * 外国发行人（年报 20-F）在 SEC 只有年度数据，按季度要会被拒（code = annual_only）。
+ * 这时直接改要年度的：返回里的 freq 说的是实际拿到的口径，页面按它显示。
+ */
+export async function withAnnualFallback<T>(freq: Freq, get: (f: Freq) => Promise<T>): Promise<T> {
+  try {
+    return await get(freq);
+  } catch (e) {
+    if (freq === 'quarterly' && e instanceof ApiError && e.code === 'annual_only') return get('annual');
+    throw e;
+  }
+}
+
+export function useFinancials(ticker: string, freq: Freq) {
+  const s = useAuthed();
+  const path = (f: Freq) => `/financials/${encodeURIComponent(ticker)}?freq=${f}&years=${YEARS[f]}`;
+  return useQuery({
+    queryKey: keys.financials(s, ticker, freq),
+    queryFn: () =>
+      withAnnualFallback(freq, (f) => request<Financials>(s, path(f), { timeoutMs: SLOW_TIMEOUT_MS })),
+    staleTime: FINANCIALS_STALE_MS,
+    // 切季度 / 年度时先留着上一份，不闪一下空白
+    placeholderData: (previous) => (previous?.ticker === ticker ? previous : undefined),
+  });
+}
+
+export function useSegments(ticker: string, freq: Freq) {
+  const s = useAuthed();
+  const path = (f: Freq) => `/segments/${encodeURIComponent(ticker)}?freq=${f}&years=${YEARS[f]}`;
+  return useQuery({
+    queryKey: keys.segments(s, ticker, freq),
+    queryFn: () =>
+      withAnnualFallback(freq, (f) => request<Segments>(s, path(f), { timeoutMs: SLOW_TIMEOUT_MS })),
+    staleTime: FINANCIALS_STALE_MS,
+    placeholderData: (previous) => (previous?.ticker === ticker ? previous : undefined),
+  });
+}
+
+/** 内部人交易明细。第一次要逐份下载 Form 4，10–60 秒。 */
+export function useInsider(ticker: string) {
+  const s = useAuthed();
+  return useQuery({
+    queryKey: keys.insider(s, ticker),
+    queryFn: () => request<Insider>(s, `/insider/${encodeURIComponent(ticker)}`, { timeoutMs: SLOW_TIMEOUT_MS }),
+    staleTime: FINANCIALS_STALE_MS,
+  });
+}
+
+/** 最近一次定价增发和 ATM。enabled=false 时不取（ETF 没有这些）。 */
+export function useOffering(ticker: string, enabled: boolean) {
+  const s = useAuthed();
+  return useQuery({
+    queryKey: keys.offering(s, ticker),
+    queryFn: () => request<Offering>(s, `/offering/${encodeURIComponent(ticker)}`, { timeoutMs: SLOW_TIMEOUT_MS }),
+    staleTime: FINANCIALS_STALE_MS,
+    enabled,
+  });
+}
+
+/** 加票前查一下公司名。按需调用，不是随页面加载的查询。 */
+export function useCompanyLookup() {
+  const s = useAuthed();
+  return useMutation({
+    mutationFn: (ticker: string) => request<Company>(s, `/company/${encodeURIComponent(ticker)}`),
+  });
+}
+
+/** 改密码。成功后别的设备的登录会失效，这台不受影响。 */
+export function useChangePassword() {
+  const s = useAuthed();
+  return useMutation({
+    mutationFn: (body: { old: string; new: string }) =>
+      request<{ ok: boolean }>(s, '/me/password', { method: 'POST', body }),
+  });
+}
+
+/** 删除账号：服务器上这个人的数据全部删掉。调用方负责之后清本机登录信息。 */
+export function useDeleteAccount() {
+  const s = useAuthed();
+  return useMutation({
+    mutationFn: (password: string) =>
+      request<{ ok: boolean }>(s, '/me/delete', { method: 'POST', body: { password } }),
+  });
+}

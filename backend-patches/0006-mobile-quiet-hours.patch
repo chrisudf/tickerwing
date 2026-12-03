@@ -1,0 +1,387 @@
+diff --git a/app/mobile_push.py b/app/mobile_push.py
+index 53c9ef0..ece26dd 100644
+--- a/app/mobile_push.py
++++ b/app/mobile_push.py
+@@ -19,6 +19,10 @@
+ 第一次（用户刚登记设备、还没有 cursor）只记账不推：否则一开通知就把现状当新闻全推一遍。
+ 用户关掉的类别照样记账，之后再打开不会补推旧事。
+ 
++静音时段（用户自己设的一段本地时间，可以跨午夜）：这段时间里有事要推就先不处理这份扫描
++—— 不发也不记账，每一轮重新看一眼，静音一结束照常发。中间又来了新扫描也没关系：
++比的始终是「上一次记账」和「最新一份扫描」，攒下来的事合在一条里。没事可推的扫描照常记账。
++
+ 发送走 Expo 推送服务（https://docs.expo.dev/push-notifications/sending-notifications/）。
+ 推送内容（代码和事件标题）会经过 Expo 的服务器。没查回执（receipts）：只处理发送当下
+ 返回的错误，其中 DeviceNotRegistered 的设备直接删掉。
+@@ -30,7 +34,8 @@ import logging
+ import os
+ import re
+ from contextlib import suppress
+-from datetime import date, timedelta
++from datetime import date, datetime, time, timedelta, timezone
++from zoneinfo import ZoneInfo
+ 
+ import httpx
+ 
+@@ -53,6 +58,40 @@ def valid_token(token: str) -> bool:
+     return bool(TOKEN_RE.match(token or ""))
+ 
+ 
++# --------------------------------------------------------------------------
++# 静音时段（纯函数）
++# --------------------------------------------------------------------------
++
++_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
++
++
++def quiet_error(start: str, end: str, tz: str) -> str | None:
++    """静音时段哪里不对；没问题返回 None。"""
++    if not (_HHMM_RE.match(start or "") and _HHMM_RE.match(end or "")):
++        return "时间要写成 HH:MM，比如 22:00"
++    if start == end:
++        return "开始和结束不能是同一个时间"
++    try:
++        ZoneInfo(tz)
++    except Exception:  # noqa: BLE001 —— 不认识的名字、空串、带路径的名字，报法各不相同
++        return "不认识这个时区"
++    return None
++
++
++def in_quiet(quiet: dict | None, now: datetime) -> bool:
++    """now（带时区）落不落在静音时段里。含开始、不含结束；开始晚于结束就是跨午夜。"""
++    if not quiet:
++        return False
++    try:
++        local = now.astimezone(ZoneInfo(quiet["tz"])).time()
++        start, end = time.fromisoformat(quiet["start"]), time.fromisoformat(quiet["end"])
++    except Exception:  # noqa: BLE001 —— 库里的值坏了就当没设，不能因此一直不推
++        return False
++    if start < end:
++        return start <= local < end
++    return local >= start or local < end
++
++
+ def scan_key(scan: dict | None) -> str | None:
+     if not scan or not scan.get("generated_et"):
+         return None
+@@ -210,11 +249,13 @@ async def send(messages: list[dict], post=_post) -> dict:
+ # 轮询
+ # --------------------------------------------------------------------------
+ 
+-def _prepare(user: dict, shared: Shared) -> tuple[dict | None, list[dict]]:
++def _prepare(user: dict, shared: Shared, now: datetime) -> tuple[dict | None, list[dict]]:
+     ctx = _Ctx(user, shared)
+     p = plan(ctx, store.get_prefs(user["id"]), store.get_push_state(user["id"]))
+     if p is None or not p["events"]:
+         return p, []
++    if in_quiet(store.get_quiet(user["id"]), now):
++        return None, []                 # 静音中：这份先不处理，下一轮再看
+     msg = digest(p["events"], shared.scan)
+     return p, [{"to": d["token"], **msg} for d in store.get_devices(user["id"])]
+ 
+@@ -223,15 +264,16 @@ def _commit(user: dict, p: dict) -> None:
+     store.save_push_state(user["id"], cursor=p["cursor"], snapshot=p["snapshot"], seen=p["seen"])
+ 
+ 
+-async def tick(post=_post) -> int:
+-    """处理一轮，返回这一轮推出去的通知条数（一台设备算一条）。"""
++async def tick(post=_post, now: datetime | None = None) -> int:
++    """处理一轮，返回这一轮推出去的通知条数（一台设备算一条）。now 只给测试用。"""
++    now = now or datetime.now(timezone.utc)
+     shared = await asyncio.to_thread(Shared)
+     if scan_key(shared.scan) is None:
+         return 0
+     sent = 0
+     for user in await asyncio.to_thread(store.users_with_devices):
+         try:
+-            p, messages = await asyncio.to_thread(_prepare, user, shared)
++            p, messages = await asyncio.to_thread(_prepare, user, shared, now)
+             if p is None:
+                 continue
+             if messages:
+diff --git a/app/mobile_service.py b/app/mobile_service.py
+index ac52063..de29129 100644
+--- a/app/mobile_service.py
++++ b/app/mobile_service.py
+@@ -11,6 +11,7 @@
+     GET    /api/m/feed                  动态页（最近一份开盘 / 尾盘扫描里和我名单有关的事）
+     GET    /api/m/me/notify             推送：服务器开没开、我登记了几台设备、各类别的开关
+     PUT    /api/m/me/notify             改类别开关 {"state": bool, "filing": .., "insider": .., "calendar": ..}
++                                        和静音时段 {"quiet": {"start": "22:00", "end": "07:30", "tz": ".."} | null}
+     PUT    /api/m/me/devices            登记这台设备 {"token": "ExponentPushToken[..]", "platform": "ios"}
+     DELETE /api/m/me/devices/{token}    注销这台设备（退出登录时调）
+     GET    /api/m/financials/{ticker}   财务图表：营收 / 利润 / 利润率 / EPS / 现金流 / 现金与债务
+@@ -321,11 +322,19 @@ class ZoneBody(BaseModel):
+     hi: float
+ 
+ 
++class QuietBody(BaseModel):
++    start: str
++    end: str
++    tz: str
++
++
+ class NotifyBody(BaseModel):
+     state: bool | None = None
+     filing: bool | None = None
+     insider: bool | None = None
+     calendar: bool | None = None
++    # 不带这个字段 = 不动；带 null = 取消静音时段
++    quiet: QuietBody | None = None
+ 
+ 
+ class DeviceBody(BaseModel):
+@@ -400,7 +409,8 @@ def _notify(user: dict) -> dict:
+     from . import mobile_push       # 轮询模块反过来依赖本模块，这里用到时再引
+     return {"server_enabled": mobile_push.enabled(),
+             "devices": len(store.get_devices(user["id"])),
+-            "prefs": store.get_prefs(user["id"])}
++            "prefs": store.get_prefs(user["id"]),
++            "quiet": store.get_quiet(user["id"])}
+ 
+ 
+ @router.get("/me/notify")
+@@ -410,7 +420,15 @@ def get_notify(user: dict = Depends(current_user)):
+ 
+ @router.put("/me/notify")
+ def put_notify(body: NotifyBody, user: dict = Depends(current_user)):
+-    store.set_prefs(user["id"], body.model_dump())
++    from . import mobile_push
++    if "quiet" in body.model_fields_set:
++        q = body.quiet
++        if q is not None:
++            why = mobile_push.quiet_error(q.start, q.end, q.tz)
++            if why:
++                raise edgar.EdgarError(400, why)
++        store.set_quiet(user["id"], q.model_dump() if q else None)
++    store.set_prefs(user["id"], body.model_dump(exclude={"quiet"}))
+     return _notify(user)
+ 
+ 
+diff --git a/app/mobile_store.py b/app/mobile_store.py
+index ae5c7a4..362a24a 100644
+--- a/app/mobile_store.py
++++ b/app/mobile_store.py
+@@ -67,6 +67,13 @@ CREATE TABLE IF NOT EXISTS notify_prefs (
+     insider  INTEGER NOT NULL,
+     calendar INTEGER NOT NULL
+ );
++-- 静音时段：这段时间里不推，攒到结束再推。没有行 = 没设。时间是用户所在时区的 HH:MM
++CREATE TABLE IF NOT EXISTS notify_quiet (
++    user_id   INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
++    start     TEXT NOT NULL,
++    end       TEXT NOT NULL,
++    tz        TEXT NOT NULL
++);
+ -- 推送轮询的记账：处理到哪一份扫描、上一次尾盘每只票的状态和位置、哪些事已经报过
+ CREATE TABLE IF NOT EXISTS push_cursor (
+     user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+@@ -305,6 +312,27 @@ def set_prefs(uid: int, changes: dict[str, bool], *, path: Path | None = None) -
+     return prefs
+ 
+ 
++def get_quiet(uid: int, *, path: Path | None = None) -> dict | None:
++    """{"start": "22:00", "end": "07:30", "tz": "Australia/Brisbane"}；没设是 None。"""
++    with connect(path) as con:
++        row = con.execute("SELECT start, end, tz FROM notify_quiet WHERE user_id = ?",
++                          (uid,)).fetchone()
++    return dict(row) if row else None
++
++
++def set_quiet(uid: int, quiet: dict | None, *, path: Path | None = None) -> None:
++    """quiet=None 是取消静音时段。格式由调用方先验过。"""
++    with connect(path) as con:
++        if quiet is None:
++            con.execute("DELETE FROM notify_quiet WHERE user_id = ?", (uid,))
++        else:
++            con.execute(
++                "INSERT INTO notify_quiet (user_id, start, end, tz) VALUES (?, ?, ?, ?) "
++                "ON CONFLICT (user_id) DO UPDATE SET start = excluded.start, "
++                "end = excluded.end, tz = excluded.tz",
++                (uid, quiet["start"], quiet["end"], quiet["tz"]))
++
++
+ # --------------------------------------------------------------------------
+ # 推送：轮询的记账
+ # --------------------------------------------------------------------------
+diff --git a/docs/mobile-api.md b/docs/mobile-api.md
+index 2f50659..63e3a2d 100644
+--- a/docs/mobile-api.md
++++ b/docs/mobile-api.md
+@@ -24,7 +24,7 @@
+ | GET | `/api/m/ticker/{ticker}` | 个股卡片 |
+ | GET | `/api/m/feed` | 动态：最近一份扫描里和我名单有关的事 |
+ | GET | `/api/m/me/notify` | 推送：服务器开没开、我登记了几台设备、各类别开关 |
+-| PUT | `/api/m/me/notify` | 改类别开关，只改给了的项 `{"calendar": true}` |
++| PUT | `/api/m/me/notify` | 改类别开关和静音时段，只改给了的项 `{"calendar": true}`、`{"quiet": {"start": "22:00", "end": "07:30", "tz": "Australia/Brisbane"}}`；`{"quiet": null}` 取消 |
+ | PUT | `/api/m/me/devices` | 登记这台设备 `{"token": "ExponentPushToken[..]", "platform": "ios"}` |
+ | DELETE | `/api/m/me/devices/{token}` | 注销这台设备 |
+ | GET | `/api/m/financials/{ticker}?freq=&years=` | 财务图表：营收 / 利润 / 利润率 / EPS / 现金流 / 现金与债务 |
+@@ -80,6 +80,9 @@ python -m app.mobile_store list-users
+ - 用户关掉的类别照样记账，之后打开不补推旧事。
+ - 用户改了某只票的价值区，快照里这只票当场对齐到新区间，不会把「改区间导致的标签变化」
+   当成行情推出去。
++- **静音时段**：用户设的一段本地时间（可以跨午夜，按用户给的时区算，夏令时跟着当地走）。
++  这段时间里有事要推就先不处理这份扫描，静音一结束照常发；中间又来了新扫描，攒下来的事
++  合在一条里。没事可推的扫描照常记账。静音结束后最多晚一轮（一分钟）发出。
+ - Expo 说设备失效（`DeviceNotRegistered`）就删掉这台设备。网络不通、429、5xx 不记账，
+   下一轮整份重来；Expo 明确拒绝的请求不重试。
+ 
+@@ -128,4 +131,3 @@ handle {
+ - 用户自己填的价值区没有「上一次的位置」可比，所以「进入价值区」这类事件只有默认区间能报。
+ - 没有注册，没有限流（token 是 32 字节随机数，暴力猜不现实，但上架前要加限流）。
+ - 推送没查 Expo 的回执（receipts），只处理发送当下返回的错误；送没送到手机不知道。
+-- 推送没有静音时段。尾盘扫描落在布里斯班早上 6–7 点。
+diff --git a/tests/test_mobile_push.py b/tests/test_mobile_push.py
+index 31de7ad..d87b45a 100644
+--- a/tests/test_mobile_push.py
++++ b/tests/test_mobile_push.py
+@@ -4,6 +4,7 @@
+ 发送函数全部是假的（不联网）。假 scanner 目录和用户库沿用 test_mobile_service 的 env。
+ """
+ import asyncio
++from datetime import datetime, timezone
+ 
+ import httpx
+ import pytest
+@@ -49,8 +50,8 @@ class FakeExpo:
+         return [m for call in self.calls for m in call]
+ 
+ 
+-def _tick(expo) -> int:
+-    return asyncio.run(push.tick(post=expo))
++def _tick(expo, now=None) -> int:
++    return asyncio.run(push.tick(post=expo, now=now))
+ 
+ 
+ def _quiet(sdir, generated, *rows):
+@@ -94,7 +95,8 @@ def test_register_and_remove_device(env, monkeypatch):  # noqa: F811
+     a, b = login("a"), login("b")
+     assert client.get("/api/m/me/notify", headers=a).json() == {
+         "server_enabled": False, "devices": 0,
+-        "prefs": {"state": True, "filing": True, "insider": True, "calendar": False}}
++        "prefs": {"state": True, "filing": True, "insider": True, "calendar": False},
++        "quiet": None}
+     monkeypatch.setenv("MOBILE_PUSH", "1")
+     r = client.put("/api/m/me/devices", json={"token": TOKEN_A, "platform": "ios"}, headers=a)
+     assert r.json()["devices"] == 1 and r.json()["server_enabled"] is True
+@@ -400,3 +402,119 @@ def test_batches_of_100():
+     result = asyncio.run(push.send(messages, expo))
+     assert [len(c) for c in expo.calls] == [100, 100, 50]
+     assert result == {"retry": False, "dead": [], "errors": []}
++
++
++# --------------------------------------------------------------------------
++# 静音时段
++# --------------------------------------------------------------------------
++
++BNE = {"start": "22:00", "end": "07:30", "tz": "Australia/Brisbane"}      # 布里斯班 = UTC+10，无夏令时
++
++
++def _utc(hhmm, day="2026-12-01"):
++    return datetime.fromisoformat(f"{day}T{hhmm}:00+00:00")
++
++
++def test_in_quiet_overnight_window_in_users_timezone():
++    # 尾盘扫描 06:45 布里斯班 = 前一天 20:45 UTC
++    assert push.in_quiet(BNE, _utc("20:45")) is True
++    assert push.in_quiet(BNE, _utc("12:00")) is True            # 22:00 当地，含开始
++    assert push.in_quiet(BNE, _utc("11:59")) is False           # 21:59 当地
++    assert push.in_quiet(BNE, _utc("21:29")) is True            # 07:29 当地
++    assert push.in_quiet(BNE, _utc("21:30")) is False           # 07:30 当地，不含结束
++    assert push.in_quiet(BNE, _utc("02:00")) is False           # 中午
++    assert push.in_quiet(None, _utc("20:45")) is False
++
++
++def test_in_quiet_same_day_window_and_broken_rows():
++    lunch = {"start": "12:00", "end": "13:00", "tz": "UTC"}
++    assert push.in_quiet(lunch, _utc("12:30")) and not push.in_quiet(lunch, _utc("13:00"))
++    assert not push.in_quiet(lunch, _utc("11:59"))
++    # 夏令时地区按当地墙上时间算：纽约 12 月是 UTC−5，7 月是 UTC−4
++    ny = {"start": "22:00", "end": "07:00", "tz": "America/New_York"}
++    assert push.in_quiet(ny, _utc("03:30", "2026-12-01"))        # 22:30 当地
++    assert not push.in_quiet(ny, _utc("11:30", "2026-07-01"))    # 07:30 当地
++    assert push.in_quiet(ny, _utc("10:30", "2026-07-01"))        # 06:30 当地
++    # 库里的值坏了当没设，不能因此永远不推
++    assert not push.in_quiet({"start": "xx", "end": "07:30", "tz": "UTC"}, _utc("03:00"))
++    assert not push.in_quiet({"start": "22:00", "end": "07:30", "tz": "Mars/Base"}, _utc("03:00"))
++
++
++def test_quiet_error():
++    assert push.quiet_error("22:00", "07:30", "Australia/Brisbane") is None
++    for start, end, tz in (("22", "07:30", "UTC"), ("24:00", "07:30", "UTC"), ("22:00", "7:30", "UTC"),
++                           ("22:60", "07:30", "UTC"), ("", "07:30", "UTC")):
++        assert "HH:MM" in push.quiet_error(start, end, tz)
++    assert "同一个" in push.quiet_error("22:00", "22:00", "UTC")
++    for tz in ("Mars/Base", "", "../etc/passwd"):
++        assert "时区" in push.quiet_error("22:00", "07:30", tz)
++
++
++def test_quiet_hours_api(env):  # noqa: F811
++    client, login, _ = env
++    h, other = login("carol"), login("bob")
++    r = client.put("/api/m/me/notify", json={"quiet": BNE}, headers=h)
++    assert r.status_code == 200 and r.json()["quiet"] == BNE
++    # 改类别不动静音时段；改静音时段不动类别
++    r = client.put("/api/m/me/notify", json={"calendar": True}, headers=h)
++    assert r.json()["quiet"] == BNE and r.json()["prefs"]["calendar"] is True
++    r = client.put("/api/m/me/notify", json={"quiet": {**BNE, "end": "08:00"}}, headers=h)
++    assert r.json()["quiet"]["end"] == "08:00" and r.json()["prefs"]["calendar"] is True
++    assert client.get("/api/m/me/notify", headers=other).json()["quiet"] is None       # 各人各的
++    for bad in ({"start": "22:00", "end": "22:00", "tz": "UTC"},
++                {"start": "9pm", "end": "07:30", "tz": "UTC"},
++                {"start": "22:00", "end": "07:30", "tz": "Nowhere/City"}):
++        assert client.put("/api/m/me/notify", json={"quiet": bad}, headers=h).status_code == 400
++    assert client.put("/api/m/me/notify", json={"quiet": {"start": "22:00"}}, headers=h).status_code == 422
++    assert client.get("/api/m/me/notify", headers=h).json()["quiet"]["end"] == "08:00"   # 失败不留半截
++    r = client.put("/api/m/me/notify", json={"quiet": None}, headers=h)                  # 明确给 null = 取消
++    assert r.json()["quiet"] is None and r.json()["prefs"]["calendar"] is True
++
++
++def test_events_wait_for_quiet_hours_to_end(phone):
++    client, h, sdir, expo = phone
++    client.put("/api/m/me/notify", json={"quiet": BNE}, headers=h)
++    _one_event(sdir)                                        # 尾盘扫描出来了
++    assert _tick(expo, _utc("20:45")) == 0 and expo.calls == []          # 06:45 当地：静音中
++    assert store.get_push_state(1)["cursor"] == f"close:{DAY1}"          # 没记账，等着
++    assert _tick(expo, _utc("21:29")) == 0 and expo.calls == []          # 07:29：还在静音
++    assert _tick(expo, _utc("21:30")) == 1                               # 07:30：发
++    assert expo.sent[0]["title"] == "AAA" and expo.sent[0]["body"] == "趋势上方 → 回调中(20日线下)"
++    assert _tick(expo, _utc("21:31")) == 0 and len(expo.calls) == 1      # 只发一次
++
++
++def test_scans_arriving_during_quiet_hours_merge_into_one(phone):
++    client, h, sdir, expo = phone
++    client.put("/api/m/me/notify", json={"quiet": BNE}, headers=h)
++    # 夜里先来一份开盘扫描（带一条申报），又来一份尾盘扫描（一只票跌破 20 日线）
++    _write_scan(sdir, [_res("AAA", "UPTREND", 110.0, earnings=None, **FILING),
++                       _res("BBB", "TREND", 60.0, prev="TREND", earnings=None),
++                       _res("IDX", "UPTREND", 500.0, earnings=None)],
++                mode="open", generated="2026-11-30T09:45:00-05:00")
++    assert _tick(expo, _utc("14:45")) == 0
++    _quiet(sdir, DAY2, _row("AAA", "UPTREND", 110.0, **FILING), _row("BBB", "PULLBACK", 55.0, prev="TREND"),
++           _row("IDX", "UPTREND", 500.0))
++    assert _tick(expo, _utc("20:45")) == 0 and expo.calls == []
++    assert _tick(expo, _utc("21:30")) == 1
++    (msg,) = expo.sent
++    assert msg["title"] == "尾盘扫描：2 件新事"
++    assert set(msg["body"].split("\n")) == {"BBB 收盘跌破 20 日线，右侧状态结束", "AAA 8-K：重述"}
++
++
++def test_quiet_hours_do_not_stall_eventless_scans_or_other_users(phone):
++    client, h, sdir, expo = phone
++    client.put("/api/m/me/notify", json={"quiet": BNE}, headers=h)
++    b = {"Authorization": f"Bearer {store.add_user('bob')[1]}"}
++    client.put("/api/m/me/devices", json={"token": TOKEN_B, "platform": "android"}, headers=b)
++    assert _tick(expo, _utc("20:00")) == 0                  # bob 的基线：静音不静音都只记账
++    # 没事的扫描：静音中也照常记账
++    _quiet(sdir, DAY2, _row("AAA", "UPTREND", 111.0), _row("BBB", "TREND", 61.0, prev="TREND"),
++           _row("IDX", "UPTREND", 501.0))
++    assert _tick(expo, _utc("20:45")) == 0
++    assert store.get_push_state(1)["cursor"] == f"close:{DAY2}"
++    # 有事的扫描：carol 在静音里等着，bob 没设静音，马上收到
++    _one_event(sdir, DAY3)
++    assert _tick(expo, _utc("20:45", "2026-12-02")) == 1
++    assert [m["to"] for m in expo.sent] == [TOKEN_B]
++    assert _tick(expo, _utc("21:30", "2026-12-02")) == 1
++    assert [m["to"] for m in expo.sent] == [TOKEN_B, TOKEN_A]

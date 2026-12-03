@@ -1,0 +1,447 @@
+import Constants from 'expo-constants';
+import { Image } from 'expo-image';
+import { Link } from 'expo-router';
+import { useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
+
+import { TabScreen, useTabScreenPadding } from '@/components/screen';
+import { TimeField } from '@/components/time-field';
+import { Button, Card, Divider, SectionTitle, T } from '@/components/ui';
+import { Spacing } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
+import type { NotifyPrefs, Quiet } from '@/lib/api';
+import { scanLine } from '@/lib/format';
+import { pushAvailability } from '@/lib/push';
+import {
+  useChangePassword,
+  useDeleteAccount,
+  useMe,
+  useNotify,
+  useSaveNotifyPrefs,
+  useThisDeviceRegistered,
+  useTogglePush,
+  useWatchlist,
+} from '@/lib/queries';
+import { useSession } from '@/lib/session';
+
+export default function SettingsScreen() {
+  const theme = useTheme();
+  const padding = useTabScreenPadding();
+  const { session, signOut } = useSession();
+  const me = useMe();
+  const watchlist = useWatchlist();
+
+  return (
+    <TabScreen>
+      <ScrollView
+        style={{ backgroundColor: theme.background }}
+        contentContainerStyle={[padding, styles.content]}
+        contentInsetAdjustmentBehavior="automatic">
+        <T variant="display">设置</T>
+
+        <Card>
+          <SectionTitle>账号</SectionTitle>
+          <Line label="用户" value={me.data?.user.name ?? (me.isPending ? '…' : '—')} />
+          <Divider />
+          <Line label="服务器" value={session?.serverUrl ?? '—'} />
+          <Divider />
+          <Line label="数据" value={scanLine(me.data?.scan)} />
+          {me.data ? <AccountActions hasPassword={me.data.user.has_password} /> : null}
+        </Card>
+
+        <Card>
+          <SectionTitle>名单和价值区</SectionTitle>
+          <Line
+            label="名单"
+            value={
+              watchlist.data
+                ? `${watchlist.data.rows.length} 只 · ${watchlist.data.custom ? '自己改过' : '跟随默认'}`
+                : '—'
+            }
+          />
+          <Divider />
+          <Line
+            label="默认价值区"
+            value={me.data ? (me.data.default_zones ? '显示' : '不显示，只用自己填的') : '—'}
+          />
+          <T variant="small" color="textMuted">
+            价值区先用默认的；在个股页里可以逐只改成自己的，改了以后状态标签按你的区间算。
+          </T>
+          <Link href="/edit-watchlist" asChild>
+            <Pressable accessibilityRole="button" accessibilityLabel="编辑名单" style={styles.link}>
+              <T color="accent">编辑名单</T>
+            </Pressable>
+          </Link>
+        </Card>
+
+        <NotifyCard />
+
+        <Card>
+          <SectionTitle>关于</SectionTitle>
+          <View style={styles.brand}>
+            <Image source={require('@/assets/images/logo.png')} style={styles.brandLogo} contentFit="contain" />
+            <View>
+              <T variant="heading">TickerWing</T>
+              <T variant="small" color="textMuted">
+                版本 {Constants.expoConfig?.version ?? '—'}
+              </T>
+            </View>
+          </View>
+          <Divider />
+          <T variant="small" color="textSecondary">
+            这里的内容是公开数据的整理，不是投资建议：状态、价值区、提醒都是按固定规则算出来的，
+            不考虑你的资金、持仓和承受能力。买卖自己判断。
+          </T>
+          <T variant="small" color="textMuted">
+            财务、申报、内部人交易来自美国证监会（SEC EDGAR）。股价是延迟的收盘或盘中数据，一天只在
+            开盘后和收盘前各更新一次，不是实时行情。
+          </T>
+        </Card>
+
+        <View style={styles.signOut}>
+          <Button title="退出登录" kind="danger" onPress={signOut} />
+        </View>
+      </ScrollView>
+    </TabScreen>
+  );
+}
+
+/** 改密码和删除账号。两件事都要先输一次现在的密码。 */
+function AccountActions({ hasPassword }: { hasPassword: boolean }) {
+  const theme = useTheme();
+  const { forget } = useSession();
+  const [open, setOpen] = useState<'password' | 'delete' | null>(null);
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [done, setDone] = useState<string | null>(null);
+  const changePassword = useChangePassword();
+  const deleteAccount = useDeleteAccount();
+
+  if (!hasPassword) {
+    return (
+      <T variant="small" color="textMuted">
+        这个账号是在服务器上用命令行建的，没有密码；改密码和删除账号也在服务器上做。
+      </T>
+    );
+  }
+
+  const toggle = (which: 'password' | 'delete') => {
+    setOpen(open === which ? null : which);
+    setCurrent('');
+    setNext('');
+    setDone(null);
+    changePassword.reset();
+    deleteAccount.reset();
+  };
+  const input = [
+    styles.textInput,
+    {
+      color: theme.text,
+      backgroundColor: theme.background,
+      borderColor: theme.border,
+    },
+  ];
+  const passwordField = (
+    label: string,
+    value: string,
+    onChange: (v: string) => void,
+    isNew = false,
+  ) => (
+    <TextInput
+      style={input}
+      value={value}
+      onChangeText={onChange}
+      placeholder={label}
+      placeholderTextColor={theme.textMuted}
+      secureTextEntry
+      autoCapitalize="none"
+      autoCorrect={false}
+      autoComplete={isNew ? 'new-password' : 'current-password'}
+      textContentType={isNew ? 'newPassword' : 'password'}
+      accessibilityLabel={label}
+    />
+  );
+
+  return (
+    <>
+      <Divider />
+      <View style={styles.actions}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="修改密码"
+          onPress={() => toggle('password')}
+          hitSlop={8}>
+          <T color="accent">修改密码</T>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="删除账号"
+          onPress={() => toggle('delete')}
+          hitSlop={8}>
+          <T color="down">删除账号</T>
+        </Pressable>
+      </View>
+      {done ? <T color="textSecondary">{done}</T> : null}
+
+      {open === 'password' ? (
+        <View style={styles.form}>
+          {passwordField('现在的密码', current, setCurrent)}
+          {passwordField('新密码（至少 8 位）', next, setNext, true)}
+          {changePassword.error ? <T color="down">{changePassword.error.message}</T> : null}
+          <Button
+            title="改密码"
+            busy={changePassword.isPending}
+            disabled={!current || next.length < 8}
+            onPress={() =>
+              changePassword.mutate(
+                { old: current, new: next },
+                {
+                  onSuccess: () => {
+                    setOpen(null);
+                    setDone('密码改好了。别的设备要用新密码重新登录。');
+                  },
+                },
+              )
+            }
+          />
+        </View>
+      ) : null}
+
+      {open === 'delete' ? (
+        <View style={styles.form}>
+          <T color="textSecondary">
+            删除后不能恢复：你的名单、自己填的价值区、通知设置和登记的设备都会从服务器上删掉。
+          </T>
+          {passwordField('输入密码确认', current, setCurrent)}
+          {deleteAccount.error ? <T color="down">{deleteAccount.error.message}</T> : null}
+          <Button
+            title="永久删除账号"
+            kind="danger"
+            busy={deleteAccount.isPending}
+            disabled={!current}
+            // 服务器上已经删干净了，本机只要清掉登录信息
+            onPress={() => deleteAccount.mutate(current, { onSuccess: () => void forget() })}
+          />
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+const CATEGORIES: { key: keyof NotifyPrefs; label: string; hint: string }[] = [
+  {
+    key: 'state',
+    label: '状态和价值区',
+    hint: '跌破 20 日线、状态变化、进入或跌破价值区',
+  },
+  { key: 'filing', label: '申报', hint: '近 7 天 8-K 里要紧的' },
+  { key: 'insider', label: '内部人买入', hint: '买入的笔数或人数有变化' },
+  { key: 'calendar', label: '财报和除息', hint: '提前两天提醒' },
+];
+
+function NotifyCard() {
+  const theme = useTheme();
+  const notify = useNotify();
+  const registered = useThisDeviceRegistered();
+  const savePrefs = useSaveNotifyPrefs();
+  const toggle = useTogglePush();
+  const available = pushAvailability();
+  const on = registered.data === true;
+
+  return (
+    <Card>
+      <SectionTitle>通知</SectionTitle>
+      <Line
+        label="这台设备"
+        value={!available.ok ? '不可用' : registered.isPending ? '…' : on ? '已开启' : '未开启'}
+      />
+      {!available.ok ? (
+        <T variant="small" color="textMuted">
+          {available.reason}
+        </T>
+      ) : (
+        <Button
+          title={on ? '关闭这台设备的通知' : '开启通知'}
+          kind={on ? 'secondary' : 'primary'}
+          onPress={() => toggle.mutate(!on)}
+          busy={toggle.isPending}
+        />
+      )}
+      {toggle.error ? <T color="down">{toggle.error.message}</T> : null}
+      {notify.data && !notify.data.server_enabled ? (
+        <T variant="small" color="warn">
+          服务器还没开推送，现在开了也不会收到。
+        </T>
+      ) : null}
+
+      <Divider />
+      <T variant="small" color="textMuted">
+        一份扫描最多推一条。下面的开关对这个账号的所有设备生效
+        {notify.data ? `（已登记 ${notify.data.devices} 台）` : ''}。
+      </T>
+      {CATEGORIES.map((c) => (
+        <View key={c.key} style={styles.switchRow}>
+          <View style={styles.switchText}>
+            <T>{c.label}</T>
+            <T variant="small" color="textMuted">
+              {c.hint}
+            </T>
+          </View>
+          <Switch
+            accessibilityLabel={c.label}
+            value={notify.data?.prefs[c.key] ?? false}
+            disabled={!notify.data}
+            onValueChange={(value) => savePrefs.mutate({ [c.key]: value })}
+            trackColor={{ true: theme.accent, false: theme.backgroundSelected }}
+          />
+        </View>
+      ))}
+
+      <Divider />
+      <QuietHours
+        // 服务器上的值变了（保存成功、别的设备改了）就重起一份草稿
+        key={notify.data?.quiet ? `${notify.data.quiet.start}-${notify.data.quiet.end}` : 'off'}
+        quiet={notify.data?.quiet ?? null}
+        ready={!!notify.data}
+        busy={savePrefs.isPending}
+        onSave={(quiet) => savePrefs.mutate({ quiet })}
+      />
+      {savePrefs.error ? <T color="down">没保存上：{savePrefs.error.message}</T> : null}
+      {notify.error && !notify.data ? <T color="down">{notify.error.message}</T> : null}
+    </Card>
+  );
+}
+
+const DEFAULT_QUIET = { start: '22:00', end: '07:30' };
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** 这台设备的时区名（Australia/Brisbane 这种）。拿不到就用 UTC，并在界面上写出来。 */
+function deviceTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+function QuietHours({
+  quiet,
+  ready,
+  busy,
+  onSave,
+}: {
+  quiet: Quiet | null;
+  ready: boolean;
+  busy: boolean;
+  onSave: (quiet: Quiet | null) => void;
+}) {
+  const theme = useTheme();
+  const [start, setStart] = useState(quiet?.start ?? DEFAULT_QUIET.start);
+  const [end, setEnd] = useState(quiet?.end ?? DEFAULT_QUIET.end);
+  const tz = deviceTimeZone();
+  const on = quiet !== null;
+  const dirty = on && (start !== quiet.start || end !== quiet.end);
+  const problem =
+    !HHMM.test(start) || !HHMM.test(end)
+      ? '时间要写成 HH:MM，比如 22:00'
+      : start === end
+        ? '开始和结束不能是同一个时间'
+        : null;
+
+  return (
+    <>
+      <View style={styles.switchRow}>
+        <View style={styles.switchText}>
+          <T>静音时段</T>
+          <T variant="small" color="textMuted">
+            这段时间里不推，攒到结束再合成一条推
+          </T>
+        </View>
+        <Switch
+          accessibilityLabel="静音时段"
+          value={on}
+          disabled={!ready || busy}
+          // 打开时用输入框里现有的时间（默认 22:00–07:30）和这台设备的时区
+          onValueChange={(value) => onSave(value && !problem ? { start, end, tz } : null)}
+          trackColor={{ true: theme.accent, false: theme.backgroundSelected }}
+        />
+      </View>
+      {on ? (
+        <>
+          <View style={styles.timeRow}>
+            <TimeField value={start} onChange={setStart} label="静音开始时间" />
+            <T color="textMuted">到</T>
+            <TimeField value={end} onChange={setEnd} label="静音结束时间" />
+            {dirty ? (
+              <View style={styles.timeSave}>
+                <Button
+                  title="保存"
+                  onPress={() => onSave({ start, end, tz })}
+                  disabled={!!problem}
+                  busy={busy}
+                />
+              </View>
+            ) : null}
+          </View>
+          {problem ? <T color="down">{problem}</T> : null}
+          <T variant="small" color="textMuted">
+            {/* 存在服务器上的时区和这台设备不一样（出差、换手机）时说出来；下次保存会改成这台设备的 */}
+            {quiet.tz === tz
+              ? `按 ${tz} 的时间算。`
+              : `现在按 ${quiet.tz} 的时间算；这台设备在 ${tz}，改时间保存后会换成这里的。`}
+            {start > end && !problem ? '结束时间是第二天。' : ''}
+          </T>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function Line({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.line}>
+      <T color="textSecondary" numberOfLines={1}>
+        {label}
+      </T>
+      <T style={styles.value} numberOfLines={2}>
+        {value}
+      </T>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  content: { gap: Spacing.three },
+  line: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: Spacing.three,
+  },
+  value: { flex: 1, textAlign: 'right' },
+  link: { paddingTop: Spacing.one },
+  actions: { flexDirection: 'row', gap: Spacing.four },
+  form: { gap: Spacing.two },
+  textInput: {
+    minHeight: 44,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingHorizontal: Spacing.three,
+    fontSize: 16,
+  },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
+  switchText: { flex: 1, gap: 2 },
+  timeRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  brandLogo: { width: 44, height: 44 },
+  timeInput: {
+    width: 84,
+    minHeight: 44,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    textAlign: 'center',
+    fontSize: 16,
+    fontVariant: ['tabular-nums'],
+  },
+  timeSave: { flex: 1, alignItems: 'flex-end' },
+  signOut: { marginTop: Spacing.two },
+});

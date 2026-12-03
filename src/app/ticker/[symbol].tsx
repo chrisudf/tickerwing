@@ -1,0 +1,557 @@
+import { Link, Stack, useCanGoBack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useState } from 'react';
+import { Linking, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+
+import { TickerIcon } from '@/components/ticker-icon';
+import { Button, Card, Divider, Placeholder, SectionTitle, StateBadge, T } from '@/components/ui';
+import { ZoneBar } from '@/components/zone-bar';
+import { MaxContentWidth, Spacing, type ThemeColor } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
+import type { Card as CardData, FilingEvent, Tier } from '@/lib/api';
+import {
+  changeColor,
+  fiscalLabel,
+  pctRank,
+  pe,
+  prettyName,
+  price,
+  shortDate,
+  signedPct,
+  zoneRange,
+} from '@/lib/format';
+import { useCard, useOffering, useSaveZone } from '@/lib/queries';
+
+const TIER_COLOR: Record<Tier, ThemeColor> = { urgent: 'urgent', important: 'warn', headline: 'textMuted' };
+
+export default function TickerScreen() {
+  const { symbol } = useLocalSearchParams<{ symbol: string }>();
+  const ticker = (symbol ?? '').toUpperCase();
+  const theme = useTheme();
+  const router = useRouter();
+  const { data, error, isPending, isRefetching, refetch } = useCard(ticker);
+
+  const close = () => router.replace('/');
+  const canGoBack = useCanGoBack();
+
+  return (
+    <>
+      <Stack.Screen
+        options={{
+          // 代码已经在页面头部大字写着，导航栏不再重复
+          title: '',
+          // 正常是从列表点进来的，系统自带返回；只有直接打开这个地址（通知、网页刷新）
+          // 没有上一页可回时，才给一个「关闭」
+          headerRight: canGoBack
+            ? undefined
+            : () => (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="关闭"
+                  onPress={close}
+                  hitSlop={8}
+                  style={styles.headerButton}>
+                  <T color="accent">关闭</T>
+                </Pressable>
+              ),
+        }}
+      />
+      {isPending ? (
+        <Placeholder loading />
+      ) : !data ? (
+        <Placeholder message={error?.message ?? '读取失败'} onRetry={() => void refetch()} />
+      ) : (
+        <ScrollView
+          style={{ backgroundColor: theme.background }}
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={theme.textSecondary} />
+          }>
+          <Quote card={data} />
+          <ZoneCard card={data} />
+          <TechCard card={data} />
+          <ValuationCard card={data} />
+          <Link href={{ pathname: '/financials/[symbol]', params: { symbol: ticker } }} asChild>
+            <Pressable accessibilityRole="button" accessibilityLabel={`${ticker} 财务图表`}>
+              <Card style={styles.linkCard}>
+                <View style={styles.flex}>
+                  <T variant="bodyBold">财务图表</T>
+                  <T variant="small" color="textSecondary">
+                    营收、利润率、每股收益、现金流、分部营收
+                  </T>
+                </View>
+                <T color="textMuted">›</T>
+              </Card>
+            </Pressable>
+          </Link>
+          <EventsCard card={data} />
+          <InsiderCard card={data} />
+          <OfferingCard card={data} />
+          <VolumeCard card={data} />
+        </ScrollView>
+      )}
+    </>
+  );
+}
+
+function Quote({ card }: { card: CardData }) {
+  const { row } = card;
+  const name = prettyName(row.name);
+  const arrow = row.change_pct == null || row.change_pct === 0 ? '' : row.change_pct > 0 ? '▲ ' : '▼ ';
+  return (
+    <View style={styles.quote}>
+      <View style={styles.quoteTop}>
+        <TickerIcon ticker={card.ticker} size={56} />
+        <View style={styles.quoteName}>
+          <T variant="heading" style={styles.quoteTicker}>
+            {card.ticker}
+          </T>
+          {name ? (
+            <T variant="small" color="textSecondary" numberOfLines={2}>
+              {name}
+            </T>
+          ) : null}
+        </View>
+        <View style={styles.quoteRight}>
+          <T variant="title">{price(row.close)}</T>
+          <T variant="small" color={changeColor(row.change_pct)} style={styles.quoteChange}>
+            {arrow}
+            {signedPct(row.change_pct, 2)}
+          </T>
+        </View>
+      </View>
+      <View style={styles.quoteMeta}>
+        <StateBadge state={row.state} label={row.state_label} />
+        <T variant="meta" color="textMuted" style={styles.flex}>
+          {row.in_scan
+            ? `收盘价 ${row.as_of ?? '日期不明'}${row.state_since ? ` · 这个状态从 ${row.state_since} 起` : ''}`
+            : '还没被扫描过，下一次扫描后才有价格和状态'}
+        </T>
+      </View>
+      {row.error ? (
+        <T variant="small" color="warn">
+          这次扫描这只票取数失败，下面的数可能不全或是旧的。
+        </T>
+      ) : null}
+      {row.earnings || row.exdiv ? (
+        <T variant="small" color="textSecondary">
+          {[row.earnings ? `财报 ${row.earnings}` : null, row.exdiv ? `除息 ${row.exdiv}` : null]
+            .filter(Boolean)
+            .join(' · ')}
+        </T>
+      ) : null}
+    </View>
+  );
+}
+
+function ZoneCard({ card }: { card: CardData }) {
+  const theme = useTheme();
+  const { row, default_zone: fallback } = card;
+  const zone = row.zone;
+  const save = useSaveZone(card.ticker);
+  const [editing, setEditing] = useState(false);
+  const [lo, setLo] = useState('');
+  const [hi, setHi] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const startEdit = () => {
+    setLo(zone ? String(zone.lo) : '');
+    setHi(zone ? String(zone.hi) : '');
+    setFormError(null);
+    setEditing(true);
+  };
+
+  const submit = () => {
+    const a = Number(lo);
+    const b = Number(hi);
+    if (!(a > 0) || !(b > a)) {
+      setFormError('要两个正数，下沿小于上沿');
+      return;
+    }
+    setFormError(null);
+    save.mutate({ lo: a, hi: b }, { onSuccess: () => setEditing(false) });
+  };
+
+  const input = [
+    styles.input,
+    { color: theme.text, backgroundColor: theme.background, borderColor: theme.border },
+  ];
+
+  return (
+    <Card>
+      <SectionTitle
+        right={
+          editing ? null : (
+            <Pressable accessibilityRole="button" onPress={startEdit} hitSlop={8}>
+              <T variant="small" color="accent">
+                {zone?.source === 'user' ? '修改' : '填我自己的'}
+              </T>
+            </Pressable>
+          )
+        }>
+        价值区
+      </SectionTitle>
+
+      {zone ? (
+        <>
+          <View style={styles.zoneLine}>
+            <T variant="number">{zoneRange(zone)}</T>
+            <T color={row.below_floor ? 'down' : 'textSecondary'}>{row.zone_pos?.label ?? '—'}</T>
+          </View>
+          <ZoneBar zone={zone} close={row.close} height={8} />
+          <T variant="small" color="textMuted">
+            {zone.source === 'user' ? '自己填的' : '默认区间'}
+            {zone.asof ? ` · ${zone.asof}` : ''}
+          </T>
+        </>
+      ) : (
+        <T color="textSecondary">
+          {card.zone_invalid
+            ? `默认区间已作废（${card.zone_invalid}），可以填自己的。`
+            : '这只票没有价值区，可以填自己的。'}
+        </T>
+      )}
+
+      {editing ? (
+        <View style={styles.form}>
+          <View style={styles.formRow}>
+            <TextInput
+              style={input}
+              value={lo}
+              onChangeText={setLo}
+              placeholder="下沿"
+              placeholderTextColor={theme.textMuted}
+              keyboardType="decimal-pad"
+              accessibilityLabel="价值区下沿"
+            />
+            <T color="textMuted">–</T>
+            <TextInput
+              style={input}
+              value={hi}
+              onChangeText={setHi}
+              placeholder="上沿"
+              placeholderTextColor={theme.textMuted}
+              keyboardType="decimal-pad"
+              accessibilityLabel="价值区上沿"
+            />
+          </View>
+          {formError || save.error ? <T color="down">{formError ?? save.error?.message}</T> : null}
+          <View style={styles.formRow}>
+            <View style={styles.flex}>
+              <Button title="保存" onPress={submit} busy={save.isPending} />
+            </View>
+            <View style={styles.flex}>
+              <Button title="取消" kind="secondary" onPress={() => setEditing(false)} />
+            </View>
+          </View>
+          {zone?.source === 'user' ? (
+            <Button
+              title={fallback ? `恢复默认（${zoneRange(fallback)}）` : '清掉我填的'}
+              kind="danger"
+              onPress={() => save.mutate(null, { onSuccess: () => setEditing(false) })}
+              disabled={save.isPending}
+            />
+          ) : null}
+        </View>
+      ) : null}
+    </Card>
+  );
+}
+
+/**
+ * PE 表的备注。真实的备注是一整段话（一次性项目怎么扣的、外国发行人的口径……），
+ * 默认只露第一条的头两行，点「展开」才全部显示。
+ */
+function Notes({ notes }: { notes: string[] }) {
+  const [open, setOpen] = useState(false);
+  if (!notes.length) return null;
+  return (
+    <View style={styles.gapOne}>
+      {(open ? notes : notes.slice(0, 1)).map((n) => (
+        <T key={n} variant="small" color="textSecondary" numberOfLines={open ? undefined : 2}>
+          {n}
+        </T>
+      ))}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={open ? '收起备注' : '展开备注'}
+        onPress={() => setOpen(!open)}
+        hitSlop={8}
+        style={styles.notesToggle}>
+        <T variant="small" color="accent">
+          {open ? '收起' : notes.length > 1 ? `展开备注（${notes.length} 条）` : '展开备注'}
+        </T>
+      </Pressable>
+    </View>
+  );
+}
+
+function Stat({ label, value, color }: { label: string; value: string; color?: ThemeColor }) {
+  return (
+    <View style={styles.stat}>
+      <T variant="caption" color="textMuted">
+        {label}
+      </T>
+      <T variant="number" color={color}>
+        {value}
+      </T>
+    </View>
+  );
+}
+
+function TechCard({ card }: { card: CardData }) {
+  const t = card.tech;
+  if (!t) return null;
+  return (
+    <Card>
+      <SectionTitle>位置</SectionTitle>
+      <View style={styles.stats}>
+        <Stat label="距 20 日线" value={signedPct(t.vs_sma20_pct)} color={changeColor(t.vs_sma20_pct)} />
+        <Stat label="距 200 日线" value={signedPct(t.vs_sma200_pct)} color={changeColor(t.vs_sma200_pct)} />
+        <Stat label="距 52 周高" value={signedPct(t.from_52w_high_pct)} color={changeColor(t.from_52w_high_pct)} />
+      </View>
+    </Card>
+  );
+}
+
+function ValuationCard({ card }: { card: CardData }) {
+  const v = card.valuation;
+  // 三列的格子很窄：标签只放短的财年名，截止月份和「剔一次性」挪到下面的小字里
+  const fy1 = fiscalLabel(v?.fy_labels?.[0]);
+  const fy2 = fiscalLabel(v?.fy_labels?.[1]);
+  const fyEnds = [fy1, fy2].flatMap((f) => (f?.ends ? `${f.short} 至 ${f.ends}` : []));
+  return (
+    <Card>
+      <SectionTitle>估值</SectionTitle>
+      {!v ? (
+        <T color="textSecondary">还没有 PE 分位表。</T>
+      ) : v.missing ? (
+        <T color="textSecondary">{v.missing}</T>
+      ) : v.ttm_pe == null && !v.ttm_loss && v.fy1_pe == null && v.fy2_pe == null ? (
+        // 表里有这只票，但一个数都算不出来（比如一直亏损、又没有一致预期）：说一句话，不摆六个横线
+        <T color="textSecondary">
+          这只票现在算不出 PE：过去四个季度没有正的盈利或历史数据不够，也没有分析师的盈利预期。
+        </T>
+      ) : (
+        <>
+          <View style={styles.stats}>
+            <Stat label="TTM PE" value={v.ttm_loss ? '亏损' : pe(v.ttm_pe)} />
+            <Stat label="10 年分位" value={pctRank(v.r10)} />
+            <Stat label="3 年分位" value={pctRank(v.r3)} />
+          </View>
+          <View style={styles.stats}>
+            <Stat label={`${fy1?.short ?? '本财年'} PE`} value={pe(v.fy1_pe)} />
+            <Stat label={`${fy2?.short ?? '下财年'} PE`} value={pe(v.fy2_pe)} />
+            <Stat
+              label={`${fy2?.short ?? '下财年'} 区间`}
+              value={
+                v.fy2_lo != null && v.fy2_hi != null ? `${v.fy2_lo.toFixed(1)}–${v.fy2_hi.toFixed(1)}x` : '—'
+              }
+            />
+          </View>
+          <T variant="small" color="textMuted">
+            PE 表 {v.asof ?? '日期不明'}
+            {v.px_date ? ` · 股价 ${v.px_date}` : ''}
+            {fyEnds.length ? ` · ${fyEnds.join('、')}` : ''}
+          </T>
+          {v.ttm_clean ? (
+            <T variant="small" color="textSecondary">
+              TTM PE 和两个分位是剔掉一次性项目以后的{v.ttm_loss ? '；剔掉以后是亏损，所以没有分位' : ''}。
+            </T>
+          ) : null}
+          <Notes key={card.ticker} notes={v.notes ?? []} />
+        </>
+      )}
+    </Card>
+  );
+}
+
+function openFiling(e: FilingEvent) {
+  // 只开 SEC 的 https 链接
+  if (e.url?.startsWith('https://www.sec.gov/')) Linking.openURL(e.url);
+}
+
+function EventsCard({ card }: { card: CardData }) {
+  const theme = useTheme();
+  if (!card.row.in_scan) return null;
+  return (
+    <Card>
+      <SectionTitle>近 7 天申报</SectionTitle>
+      {card.events_error ? <T color="textSecondary">这次没取到：{card.events_error}</T> : null}
+      {!card.events.length && !card.events_error ? <T color="textSecondary">没有。</T> : null}
+      {card.events.map((e, i) => (
+        <View key={`${e.url}-${i}`} style={styles.gapOne}>
+          {i > 0 ? <Divider /> : null}
+          <Pressable accessibilityRole="link" onPress={() => openFiling(e)} style={styles.event}>
+            <View style={[styles.dot, { backgroundColor: theme[TIER_COLOR[e.tier ?? 'headline']] }]} />
+            <View style={styles.flex}>
+              <T variant="bodyBold">
+                {e.form} · {shortDate(e.filed)}
+              </T>
+              <T>{e.labels}</T>
+              {e.snippet ? (
+                <T variant="small" color="textSecondary" numberOfLines={4}>
+                  {e.snippet}
+                </T>
+              ) : null}
+            </View>
+          </Pressable>
+        </View>
+      ))}
+    </Card>
+  );
+}
+
+function InsiderCard({ card }: { card: CardData }) {
+  const ins = card.insider;
+  // 公司才有 Form 4；ETF、指数（SEC 的公司表里查不到名字）不给入口
+  if (!card.row.name && !ins) return null;
+  return (
+    <Card>
+      <SectionTitle
+        right={
+          <Link href={{ pathname: '/insider/[symbol]', params: { symbol: card.ticker } }} asChild>
+            <Pressable accessibilityRole="button" accessibilityLabel={`${card.ticker} 全部内部人交易`} hitSlop={8}>
+              <T variant="small" color="accent">
+                全部交易 ›
+              </T>
+            </Pressable>
+          </Link>
+        }>
+        内部人交易{ins?.window_days ? ` · 近 ${ins.window_days} 天买入` : ''}
+      </SectionTitle>
+      {ins ? (
+        <>
+          <View style={styles.stats}>
+            <Stat label="人数" value={String(ins.n_buyers ?? '—')} />
+            <Stat label="合计" value={ins.value != null ? `$${(ins.value / 1e6).toFixed(1)}M` : '—'} />
+            <Stat label="均价" value={price(ins.avg_price)} />
+          </View>
+          {ins.cluster ? (
+            <T variant="small" color="textSecondary">
+              多人在相近时间买入。
+            </T>
+          ) : null}
+          {ins.value == null ? (
+            <T variant="small" color="textMuted">
+              申报里没有可比的成交价，算不出金额和均价。
+            </T>
+          ) : null}
+        </>
+      ) : (
+        <T color="textSecondary">最近一份扫描里没有公开市场买入。卖出、授予、行权在「全部交易」里。</T>
+      )}
+    </Card>
+  );
+}
+
+/** 最近一次定价增发和 ATM。要去 SEC 翻招股书，单独取，不拖住上面的卡片。 */
+function OfferingCard({ card }: { card: CardData }) {
+  const isCompany = !!card.row.name;
+  const { data, error, isPending } = useOffering(card.ticker, isCompany);
+  if (!isCompany) return null;
+  return (
+    <Card>
+      <SectionTitle>增发</SectionTitle>
+      {isPending ? (
+        <T color="textSecondary">正在查近三年的招股书…</T>
+      ) : !data ? (
+        <T color="textSecondary">{error?.message ?? '读取失败'}</T>
+      ) : (
+        <>
+          <T variant="bodyBold">{data.headline}</T>
+          {data.lines.map((line, i) => (
+            <Pressable
+              key={`${line.text}-${i}`}
+              accessibilityRole={line.url ? 'link' : 'text'}
+              onPress={() => {
+                // 只开 SEC 的 https 链接
+                if (line.url?.startsWith('https://www.sec.gov/')) Linking.openURL(line.url);
+              }}>
+              <T variant="small" color="textSecondary">
+                {line.text}
+                {line.url ? ' ›' : ''}
+              </T>
+            </Pressable>
+          ))}
+          {data.caveats.map((c) => (
+            <T key={c} variant="small" color="textMuted">
+              {c}
+            </T>
+          ))}
+          {data.warning ? (
+            <T variant="small" color="warn">
+              {data.warning}
+            </T>
+          ) : null}
+        </>
+      )}
+    </Card>
+  );
+}
+
+function VolumeCard({ card }: { card: CardData }) {
+  const vp = card.vp;
+  if (!vp) return null;
+  const windows = (['3M', '6M', '12M'] as const).filter((w) => vp[w]);
+  if (!windows.length) return null;
+  return (
+    <Card>
+      <SectionTitle>成交量分布</SectionTitle>
+      {windows.map((w) => {
+        const p = vp[w]!;
+        return (
+          <View key={w} style={styles.stats}>
+            <Stat label={`${w} 成交最密价`} value={price(p.poc)} />
+            <Stat
+              label="七成成交区间"
+              value={p.val != null && p.vah != null ? `${price(p.val)}–${price(p.vah)}` : '—'}
+            />
+          </View>
+        );
+      })}
+      <T variant="small" color="textMuted">
+        只是描述成交集中在哪，不代表支撑或阻力。
+      </T>
+    </Card>
+  );
+}
+
+const styles = StyleSheet.create({
+  headerButton: { paddingHorizontal: Spacing.two },
+  linkCard: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
+  content: {
+    padding: Spacing.three,
+    paddingBottom: Spacing.six,
+    gap: Spacing.three,
+    width: '100%',
+    maxWidth: MaxContentWidth,
+    alignSelf: 'center',
+  },
+  quote: { gap: Spacing.three, paddingTop: Spacing.one, paddingBottom: Spacing.two },
+  quoteTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  quoteName: { flex: 1, gap: 2 },
+  quoteTicker: { fontSize: 22, lineHeight: 28 },
+  quoteRight: { alignItems: 'flex-end' },
+  quoteChange: { fontSize: 14, fontVariant: ['tabular-nums'] },
+  quoteMeta: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  gapOne: { gap: Spacing.one },
+  notesToggle: { alignSelf: 'flex-start' },
+  zoneLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
+  form: { gap: Spacing.two, marginTop: Spacing.two },
+  formRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  flex: { flex: 1 },
+  input: {
+    flex: 1,
+    minHeight: 44,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingHorizontal: Spacing.three,
+    fontSize: 16,
+  },
+  stats: { flexDirection: 'row', gap: Spacing.three },
+  stat: { flex: 1, gap: 2 },
+  event: { flexDirection: 'row', gap: Spacing.three, alignItems: 'flex-start' },
+  dot: { width: 8, height: 8, borderRadius: 4, marginTop: 7 },
+});

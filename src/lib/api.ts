@@ -1,0 +1,354 @@
+/**
+ * 后端 /api/m/* 的类型和请求函数。字段和 sec-filing-downloader 的 app/mobile_service.py 一一对应，
+ * 那边改了返回形状，这里要跟着改。
+ */
+
+export type Session = { serverUrl: string; token: string };
+
+export type StateCode =
+  | 'UPTREND'
+  | 'PULLBACK'
+  | 'NEAR_ZONE'
+  | 'LEFT_ZONE'
+  | 'CONFIRMED'
+  | 'TREND'
+  | 'NO_DATA';
+
+export type Zone = { lo: number; hi: number; asof: string | null; source: 'user' | 'default' };
+export type ZonePos = { where: 'above' | 'in' | 'below'; pct: number; label: string };
+
+export type Regime = {
+  vix: number | null;
+  vix3m: number | null;
+  ratio: number | null;
+  stage: string | null;
+  stage_label: string | null;
+  as_of: string | null;
+};
+
+export type ScanMeta = {
+  generated_et: string | null;
+  mode: 'open' | 'close' | string | null;
+  manual: boolean;
+  regime: Regime | null;
+};
+
+export type Row = {
+  ticker: string;
+  /** SEC 代码表里的公司名；ETF、指数或表没取到时为空 */
+  name: string | null;
+  in_scan: boolean;
+  error: boolean;
+  close: number | null;
+  change_pct: number | null;
+  as_of: string | null;
+  state: StateCode | null;
+  state_label: string | null;
+  state_since: string | null;
+  zone: Zone | null;
+  zone_pos: ZonePos | null;
+  below_floor: boolean;
+  earnings: string | null;
+  exdiv: string | null;
+  pe: { ttm_pe: number | null; r10: number | null; fy2_pe: number | null; asof: string | null } | null;
+};
+
+export type Watchlist = { scan: ScanMeta | null; custom: boolean; rows: Row[] };
+
+export type User = {
+  name: string;
+  is_owner: boolean;
+  /** 命令行建的账号没有密码：不能在 app 里改密码和删号 */
+  has_password: boolean;
+};
+
+/** 注册和密码登录的返回 */
+export type AuthResult = { token: string; user: User };
+
+export type Me = {
+  user: User;
+  scan: ScanMeta | null;
+  default_zones: boolean;
+};
+
+export type NotifyPrefs = { state: boolean; filing: boolean; insider: boolean; calendar: boolean };
+
+/** 静音时段：start / end 是 tz 那个时区的 HH:MM，start 晚于 end 就是跨午夜 */
+export type Quiet = { start: string; end: string; tz: string };
+
+export type Notify = {
+  /** 服务器有没有开推送轮询（MOBILE_PUSH） */
+  server_enabled: boolean;
+  /** 这个账号登记了几台设备 */
+  devices: number;
+  prefs: NotifyPrefs;
+  quiet: Quiet | null;
+};
+
+/** 改通知设置：只带要改的项。quiet 给 null 是取消静音时段，不带是不动 */
+export type NotifyChanges = Partial<NotifyPrefs> & { quiet?: Quiet | null };
+
+export type Tier = 'urgent' | 'important' | 'headline';
+
+export type FeedItem = {
+  id: string;
+  kind: 'stop' | 'state' | 'floor' | 'filing' | 'insider' | 'earnings' | 'exdiv';
+  ticker: string;
+  date: string | null;
+  title: string;
+  detail: string | null;
+  tier: Tier;
+  url: string | null;
+};
+
+export type Feed = { scan: ScanMeta | null; items: FeedItem[] };
+
+export type Valuation = {
+  asof?: string | null;
+  missing?: string;
+  px_date?: string | null;
+  ttm_pe?: number | null;
+  ttm_clean?: boolean;
+  ttm_loss?: boolean;
+  r10?: number | null;
+  r3?: number | null;
+  fy1_pe?: number | null;
+  fy2_pe?: number | null;
+  fy2_lo?: number | null;
+  fy2_hi?: number | null;
+  fy_labels?: string[] | null;
+  notes?: string[];
+};
+
+export type FilingEvent = {
+  tier: Tier | null;
+  mark: string;
+  form: string | null;
+  filed: string | null;
+  labels: string;
+  snippet: string | null;
+  url: string | null;
+};
+
+export type VolumeProfile = {
+  start: string | null;
+  end: string | null;
+  low: number | null;
+  high: number | null;
+  poc: number | null;
+  val: number | null;
+  vah: number | null;
+  partial: boolean | null;
+};
+
+export type Card = {
+  ticker: string;
+  scan: ScanMeta | null;
+  in_watchlist: boolean;
+  row: Row;
+  default_zone: Zone | null;
+  zone_invalid: string | null;
+  tech: {
+    sma20: number | null;
+    sma200: number | null;
+    vs_sma20_pct: number | null;
+    vs_sma200_pct: number | null;
+    from_52w_high_pct: number | null;
+  } | null;
+  valuation: Valuation | null;
+  events: FilingEvent[];
+  events_error: string | null;
+  insider: {
+    n: number;
+    n_buyers: number | null;
+    value: number | null;
+    avg_price: number | null;
+    cluster: boolean | null;
+    window_days: number | null;
+  } | null;
+  vp: Partial<Record<'3M' | '6M' | '12M', VolumeProfile>> | null;
+};
+
+type Column = (number | null)[];
+export type Freq = 'quarterly' | 'annual';
+export type Period = { end: string; label: string };
+
+export type Financials = {
+  ticker: string;
+  name: string;
+  freq: Freq;
+  years: number;
+  periods: Period[];
+  /** 银行格式报表：没有毛利，也不给自由现金流 */
+  bank_format: boolean;
+  taxonomy: string | null;
+  adr_ratio: number | null;
+  income: {
+    revenue: Column;
+    op_income: Column;
+    net_income: Column;
+    eps_diluted: Column;
+    margins: { gross: Column; operating: Column; net: Column };
+  };
+  cashflow: { ocf: Column; fcf: Column | null; buyback: Column; dividends: Column };
+  balance: { cash: Column; securities: Column; total_debt: Column };
+  /** 每一期一份利润瀑布，和 periods 等长；那一期科目不全时是 null */
+  waterfall: (WaterfallItem[] | null)[];
+  ttm: { revenue: number | null; net_income: number | null; fcf: number | null; eps_diluted: number | null };
+  /** 口径提示，直接显示 */
+  notes: string[];
+};
+
+/** total=true 是小计（营收 / 营业利润 / 净利润），其余是增减项，val 带正负号 */
+export type WaterfallItem = { name: string; val: number; total: boolean };
+
+export type Concentration = {
+  risk: { level: string; top_pct: number; top_party: string; last_end: string } | null;
+  latest: {
+    party: string;
+    type: string;
+    /** 占的是什么：营收、应收账款…… 占应收 ≠ 占营收 */
+    benchmark: string;
+    aggregate: boolean;
+    pct: number;
+    pct_lo: number | null;
+    end: string;
+    annual: boolean;
+  }[];
+};
+
+export type InsiderKind =
+  | 'buy' | 'private' | 'sell' | 'sell_plan' | 'espp' | 'tax' | 'exercise' | 'grant' | 'gift' | 'other';
+
+export type InsiderRow = {
+  date: string;
+  filed: string | null;
+  owner: string;
+  role: string | null;
+  kind: InsiderKind;
+  kind_label: string;
+  shares: number | null;
+  price: number | null;
+  value: number | null;
+  indirect: boolean | null;
+  url: string | null;
+};
+
+type InsiderBucket = { n: number; people: number; value: number };
+
+export type Insider = {
+  ticker: string;
+  name: string;
+  since: string;
+  summary: {
+    buy: InsiderBucket & { cluster: boolean };
+    private: InsiderBucket;
+    sell: InsiderBucket;
+    sell_plan: InsiderBucket;
+    other_n: number;
+  };
+  rows: InsiderRow[];
+  warning: string | null;
+};
+
+export type Offering = {
+  ticker: string;
+  headline: string;
+  lines: { text: string; url: string | null }[];
+  caveats: string[];
+  warning: string | null;
+};
+
+export type Company = {
+  ticker: string;
+  name: string | null;
+  found: boolean;
+  in_scan: boolean;
+  /** false = SEC 的代码表这次没取到，查不到不代表代码不存在 */
+  table_loaded: boolean;
+};
+
+export type SegmentAxis = {
+  key: 'product' | 'segment' | 'geo';
+  label: string;
+  periods: (Period & { placeholder: boolean })[];
+  members: { key: string; label: string }[];
+  /** 和 members 一一对应，每个成员一列 */
+  series: Column[];
+  other: Column | null;
+  total: Column;
+};
+
+export type Segments = {
+  ticker: string;
+  name: string;
+  freq: Freq;
+  axes: SegmentAxis[];
+  concentration: Concentration | null;
+  warning: string | null;
+};
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+    /** 服务器给的机器可读原因，比如 annual_only（这家公司只有年度数据） */
+    public code?: string,
+  ) {
+    super(message);
+  }
+}
+
+/** 用户手填的地址：去掉首尾空格和结尾的斜杠；没写协议的补 https。 */
+export function normalizeServerUrl(raw: string): string {
+  const s = raw.trim().replace(/\/+$/, '');
+  if (!s) return '';
+  return /^https?:\/\//i.test(s) ? s : `https://${s}`;
+}
+
+const TIMEOUT_MS = 15_000;
+/** 分部营收第一次要逐份下载申报，服务器说约 10–60 秒 */
+export const SLOW_TIMEOUT_MS = 90_000;
+
+/** 不用登录的两个接口（注册、密码登录）走这个 */
+export function publicPost<T>(serverUrl: string, path: string, body: unknown): Promise<T> {
+  return request<T>({ serverUrl, token: '' }, path, { method: 'POST', body });
+}
+
+export async function request<T>(
+  session: Session,
+  path: string,
+  init?: { method?: 'GET' | 'PUT' | 'POST' | 'DELETE'; body?: unknown; timeoutMs?: number },
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), init?.timeoutMs ?? TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(`${session.serverUrl}/api/m${path}`, {
+      method: init?.method ?? 'GET',
+      headers: {
+        ...(session.token ? { Authorization: `Bearer ${session.token}` } : {}),
+        ...(init?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+      signal: controller.signal,
+    });
+  } catch {
+    throw new ApiError(0, controller.signal.aborted ? '服务器没有响应（超时）' : '连不上服务器');
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) {
+    let detail = `请求失败（${res.status}）`;
+    let code: string | undefined;
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === 'string') detail = body.detail;
+      if (typeof body?.code === 'string') code = body.code;
+    } catch {
+      // 不是 JSON（比如反代的错误页），用上面的通用文案
+    }
+    throw new ApiError(res.status, detail, code);
+  }
+  return (await res.json()) as T;
+}
