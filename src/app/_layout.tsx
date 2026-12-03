@@ -1,18 +1,19 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
-import { QueryClient } from '@tanstack/react-query';
+import { focusManager, QueryClient } from '@tanstack/react-query';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, type ReactNode } from 'react';
-import { StyleSheet } from 'react-native';
+import { AppState, Platform, StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
 import { ApiError } from '@/lib/api';
 import { syncPush } from '@/lib/device';
+import { QUOTES_KEY } from '@/lib/queries';
 import { configureNotifications, useNotificationRouting } from '@/lib/push';
 import { SessionProvider, useSession } from '@/lib/session';
 
@@ -20,6 +21,14 @@ SplashScreen.preventAutoHideAsync();
 configureNotifications();
 
 const DAY = 24 * 60 * 60 * 1000;
+
+// 手机上「app 在不在前台」交给 react-query：切到后台时实时报价的轮询停下，回来时立刻刷一次
+if (Platform.OS !== 'web') {
+  focusManager.setEventListener((setFocused) => {
+    const sub = AppState.addEventListener('change', (state) => setFocused(state === 'active'));
+    return () => sub.remove();
+  });
+}
 
 // 上一次看到的数据留在本机：没网时打开还能看到上一份扫描（一天只有几次扫描，旧一点没关系，
 // 每块都带自己的数据时间）。登录 token 不在这里，在钥匙串里。
@@ -57,7 +66,12 @@ function QueryLayer({ children }: { children: ReactNode }) {
   }, [isLoading, session]);
 
   return (
-    <PersistQueryClientProvider client={queryClient} persistOptions={{ persister, maxAge: 7 * DAY }}>
+    <PersistQueryClientProvider client={queryClient} persistOptions={{
+        persister,
+        maxAge: 7 * DAY,
+        // 实时报价不落盘：离线打开时显示扫描里的价，不把几天前的报价当成实时的
+        dehydrateOptions: { shouldDehydrateQuery: (q) => q.state.status === 'success' && q.queryKey[1] !== QUOTES_KEY },
+      }}>
       {children}
     </PersistQueryClientProvider>
   );
