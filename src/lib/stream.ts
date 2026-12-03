@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
 import type { Quote, Quotes } from '@/lib/api';
-import { quotesKey } from '@/lib/queries';
+import { QUOTE_BATCH, quotesKey } from '@/lib/queries';
 import { useSession } from '@/lib/session';
 
 /** 服务器关闭连接的原因（WebSocket 关闭码） */
@@ -70,7 +70,8 @@ export function useQuoteStream(tickers: string[], enabled: boolean): StreamState
   const list = tickers.join(',');
   const listRef = useRef(list);
   const sockRef = useRef<WebSocket | null>(null);
-  const on = enabled && appActive && !!session && tickers.length > 0;
+  // 服务器一条连接最多看 QUOTE_BATCH 只；名单更长就只走轮询（轮询会分批）
+  const on = enabled && appActive && !!session && tickers.length > 0 && tickers.length <= QUOTE_BATCH;
 
   // 名单变了：连着就直接换，不用重连
   useEffect(() => {
@@ -92,11 +93,15 @@ export function useQuoteStream(tickers: string[], enabled: boolean): StreamState
     const connect = () => {
       const ws = new WebSocket(streamUrl(serverUrl));
       sockRef.current = ws;
+      // 这次 effect 已经收尾、或者已经换了新连接：旧连接排着队的回调一律不理
+      const current = () => !stopped && sockRef.current === ws;
       ws.onopen = () => {
+        if (!current()) return;
         ws.send(JSON.stringify({ token }));
         ws.send(JSON.stringify({ tickers: listRef.current.split(',') }));
       };
       ws.onmessage = (ev) => {
+        if (!current()) return;
         let msg: { type?: string; live?: boolean; quotes?: Record<string, Quote | null> };
         try {
           msg = JSON.parse(String(ev.data));
@@ -107,18 +112,25 @@ export function useQuoteStream(tickers: string[], enabled: boolean): StreamState
           attempt = 0;
           const cur = listRef.current;
           const incoming = msg.quotes;
-          qc.setQueryData<Quotes>(quotesKey(serverUrl, cur), (old) =>
+          const key = quotesKey(serverUrl, cur);
+          // 轮询可能还有一次在路上：取消掉，免得它晚回来把推来的新价盖成旧的
+          void qc.cancelQueries({ queryKey: key });
+          qc.setQueryData<Quotes>(key, (old) =>
             mergeQuotes(old, incoming, cur.split(',')),
           );
           setState({ connected: true, live: !!msg.live });
         } else if (msg.type === 'status') {
           setState((s) => ({ ...s, live: !!msg.live }));
+        } else if (msg.type === 'error') {
+          // 名单不合法 / 太频繁 / 服务器满了：连接不断，但这份名单可能等不到推送。
+          // 先退回轮询，等下一帧报价来了再算连上。
+          setState({ connected: false, live: false });
         }
       };
       ws.onclose = (ev) => {
-        if (sockRef.current === ws) sockRef.current = null;
+        if (!current()) return;
+        sockRef.current = null;
         setState({ connected: false, live: false });
-        if (stopped) return;
         const wait = retryDelay(ev.code, attempt++);
         if (wait != null) timer = setTimeout(connect, wait);
       };

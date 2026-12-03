@@ -4,7 +4,7 @@ import { act, renderHook } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
 
 import type { Quote, Quotes, Session } from '@/lib/api';
-import { quotesKey } from '@/lib/queries';
+import { QUOTE_BATCH, quotesKey } from '@/lib/queries';
 import { CLOSE, mergeQuotes, retryDelay, streamUrl, useQuoteStream } from '@/lib/stream';
 
 let mockSession: Session | null = { serverUrl: 'https://example.test', token: 'tok' };
@@ -152,6 +152,60 @@ describe('useQuoteStream', () => {
     mockSession = null;
     await renderHook(() => useQuoteStream(['AAA'], true), { wrapper });
     expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  test('服务器回 error（名单不合法 / 太频繁 / 满了）：先退回轮询，等下一帧报价再算连上', async () => {
+    const { result } = await renderHook(() => useQuoteStream(['AAA'], true), { wrapper });
+    const ws = FakeSocket.all[0];
+    await act(async () => ws.open());
+    await act(async () => ws.push({ type: 'quotes', live: true, quotes: { AAA: q(101) } }));
+    expect(result.current.connected).toBe(true);
+    await act(async () => ws.push({ type: 'error', message: '太频繁' }));
+    expect(result.current).toEqual({ connected: false, live: false });
+    await act(async () => ws.push({ type: 'quotes', live: true, quotes: { AAA: q(102) } }));
+    expect(result.current.connected).toBe(true);
+  });
+
+  test('名单超过一条连接的上限：不连，只走轮询', async () => {
+    const many = Array.from({ length: QUOTE_BATCH + 1 }, (_, i) => `T${i}`);
+    await renderHook(() => useQuoteStream(many, true), { wrapper });
+    expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  test('换了新连接以后，旧连接排着队的报价和关闭事件都不理', async () => {
+    const { result, rerender } = await renderHook(({ on }: { on: boolean }) => useQuoteStream(['AAA'], on), {
+      wrapper,
+      initialProps: { on: true },
+    });
+    const old = FakeSocket.all[0];
+    await act(async () => old.open());
+    await rerender({ on: false });
+    await rerender({ on: true });
+    const ws = FakeSocket.all[1];
+    await act(async () => ws.open());
+    await act(async () => ws.push({ type: 'quotes', live: true, quotes: { AAA: q(105) } }));
+
+    await act(async () => old.push({ type: 'quotes', live: false, quotes: { AAA: q(1) } }));
+    await act(async () => old.drop(1006));
+    await act(async () => jest.advanceTimersByTime(60_000));
+    expect(result.current).toEqual({ connected: true, live: true });
+    expect(qc.getQueryData<Quotes>(quotesKey('https://example.test', 'AAA'))?.quotes.AAA).toEqual(q(105));
+    expect(FakeSocket.all).toHaveLength(2);
+  });
+
+  test('推送来了，路上那次轮询晚回来也不会把新价盖掉', async () => {
+    const key = quotesKey('https://example.test', 'AAA');
+    let reply: (v: Quotes) => void = () => {};
+    const poll = qc.fetchQuery({ queryKey: key, queryFn: () => new Promise<Quotes>((r) => (reply = r)) });
+    await renderHook(() => useQuoteStream(['AAA'], true), { wrapper });
+    const ws = FakeSocket.all[0];
+    await act(async () => ws.open());
+    await act(async () => ws.push({ type: 'quotes', live: true, quotes: { AAA: q(110) } }));
+    await act(async () => {
+      reply({ quotes: { AAA: q(90) }, source: 'yahoo' });
+      await poll.catch(() => {});
+    });
+    expect(qc.getQueryData<Quotes>(key)?.quotes.AAA).toEqual(q(110));
   });
 
   test('离开页面就断开，也不再重连', async () => {
