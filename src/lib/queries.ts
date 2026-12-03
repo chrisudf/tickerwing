@@ -17,6 +17,7 @@ import {
   type Notify,
   type NotifyChanges,
   type Offering,
+  type Quotes,
   type Segments,
   type Session,
   type Watchlist,
@@ -41,6 +42,7 @@ const keys = {
   insider: (s: Session, ticker: string) => [s.serverUrl, 'insider', ticker] as const,
   offering: (s: Session, ticker: string) => [s.serverUrl, 'offering', ticker] as const,
   thisDevice: (s: Session) => [s.serverUrl, 'this-device'] as const,
+  quotes: (s: Session, tickers: string) => [s.serverUrl, QUOTES_KEY, tickers] as const,
 };
 
 export function useMe() {
@@ -51,6 +53,31 @@ export function useMe() {
 export function useWatchlist() {
   const s = useAuthed();
   return useQuery({ queryKey: keys.watchlist(s), queryFn: () => request<Watchlist>(s, '/me/watchlist') });
+}
+
+/** 报价的查询键里带这个：持久化时跳过它（离线打开时不该把几天前的报价当成实时的）。 */
+export const QUOTES_KEY = 'quotes';
+export const QUOTE_POLL_MS = 15_000;          // 盘前、盘中、盘后
+export const QUOTE_IDLE_MS = 5 * 60_000;      // 休市时
+
+/** 自选页的实时报价。active = 页面在前台；app 切到后台时 react-query 自己会停。 */
+export function useQuotes(tickers: string[], active: boolean) {
+  const s = useAuthed();
+  const list = tickers.join(',');
+  return useQuery({
+    queryKey: keys.quotes(s, list),
+    queryFn: () => request<Quotes>(s, `/quotes?tickers=${encodeURIComponent(list)}`),
+    enabled: active && tickers.length > 0,
+    staleTime: QUOTE_POLL_MS - 2_000,
+    gcTime: 10 * 60_000,
+    placeholderData: (prev) => prev,          // 名单改了，新的一份回来之前先显示旧的
+    refetchInterval: (q) =>
+      Object.values(q.state.data?.quotes ?? {}).some((x) => x && x.market !== 'closed')
+        ? QUOTE_POLL_MS
+        : q.state.data
+          ? QUOTE_IDLE_MS
+          : QUOTE_POLL_MS,
+  });
 }
 
 export function useFeed() {

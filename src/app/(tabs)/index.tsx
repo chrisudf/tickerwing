@@ -1,5 +1,6 @@
 import * as Haptics from 'expo-haptics';
-import { Link, useRouter } from 'expo-router';
+import { Link, useIsFocused, useRouter } from 'expo-router';
+import { useEffect, useRef } from 'react';
 import { Platform, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import Animated, {
   interpolateColor,
@@ -16,7 +17,7 @@ import { Card, Placeholder, StateBadge, T } from '@/components/ui';
 import { ZoneBar } from '@/components/zone-bar';
 import { Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import type { Regime, Row, ScanMeta } from '@/lib/api';
+import type { Quote, Regime, ScanMeta } from '@/lib/api';
 import {
   changeColor,
   pctRank,
@@ -26,7 +27,8 @@ import {
   shortDate,
   signedPct,
 } from '@/lib/format';
-import { useReorderWatchlist, useWatchlist } from '@/lib/queries';
+import { tick, withQuote, type LiveRow } from '@/lib/live';
+import { useQuotes, useReorderWatchlist, useWatchlist } from '@/lib/queries';
 
 const ICON = 44;
 
@@ -36,6 +38,8 @@ export default function WatchlistScreen() {
   const scrollRef = useAnimatedRef<Animated.ScrollView>();
   const { data, error, isPending, isRefetching, refetch } = useWatchlist();
   const reorder = useReorderWatchlist();
+  const focused = useIsFocused();
+  const quotes = useQuotes(data?.rows.map((r) => r.ticker) ?? [], focused);
 
   if (isPending) return <Placeholder loading />;
   if (!data)
@@ -55,7 +59,11 @@ export default function WatchlistScreen() {
             tintColor={theme.textSecondary}
           />
         }>
-        <Header scan={data.scan} stale={!!error} />
+        <Header
+          scan={data.scan}
+          stale={!!error}
+          live={liveLine(quotes.data?.quotes, quotes.dataUpdatedAt, !!quotes.error)}
+        />
         {reorder.error ? (
           <T variant="small" color="down">
             新顺序没存上：{reorder.error.message}
@@ -67,7 +75,7 @@ export default function WatchlistScreen() {
           <>
             <Sortable.Grid
               columns={1}
-              data={data.rows}
+              data={data.rows.map((r) => withQuote(r, quotes.data?.quotes[r.ticker]))}
               keyExtractor={(r) => r.ticker}
               renderItem={({ item }) => <WatchRow row={item} />}
               scrollableRef={scrollRef}
@@ -94,7 +102,21 @@ export default function WatchlistScreen() {
   );
 }
 
-function Header({ scan, stale }: { scan: ScanMeta | null; stale: boolean }) {
+const SESSION_LABEL = { pre: '盘前', regular: '盘中', post: '盘后', closed: '休市' } as const;
+
+/** 标题下面那行实时报价的说明：哪一段、几点更新的。没取到过就不显示。 */
+function liveLine(
+  quotes: Record<string, Quote | null> | undefined,
+  updatedAt: number,
+  failed: boolean,
+): string | null {
+  const any = Object.values(quotes ?? {}).find((q): q is Quote => !!q);
+  if (!any || !updatedAt) return failed ? '实时报价取不到，显示扫描里的价' : null;
+  const t = new Date(updatedAt).toLocaleTimeString('zh-CN', { hour12: false });
+  return `实时 · ${SESSION_LABEL[any.market]} · ${t} 更新${failed ? ' · 刚才那次没取到' : ''}`;
+}
+
+function Header({ scan, stale, live }: { scan: ScanMeta | null; stale: boolean; live: string | null }) {
   return (
     <View style={styles.header}>
       <View style={styles.titleRow}>
@@ -111,6 +133,11 @@ function Header({ scan, stale }: { scan: ScanMeta | null; stale: boolean }) {
         {scanLine(scan)}
         {stale ? ' · 刷新失败，显示的是上一次的数据' : ''}
       </T>
+      {live ? (
+        <T variant="meta" color="textMuted">
+          {live}
+        </T>
+      ) : null}
       {scan?.regime ? <RegimeStrip regime={scan.regime} /> : null}
     </View>
   );
@@ -146,7 +173,7 @@ function RegimeStrip({ regime }: { regime: Regime }) {
  * 列表的一行。点一下进个股页，长按后可以拖着换位置（手势由 Sortable 接管，
  * 所以这里不用 Pressable / Link：它们和拖动手势抢，拖完松手会被当成一次点击）。
  */
-function WatchRow({ row }: { row: Row }) {
+function WatchRow({ row }: { row: LiveRow }) {
   const theme = useTheme();
   const router = useRouter();
   const { activationAnimationProgress } = useItemContext();
@@ -211,12 +238,18 @@ function WatchRow({ row }: { row: Row }) {
               ) : null}
             </View>
             <View style={styles.rowRight}>
-              <T variant="number" style={styles.price}>
-                {price(row.close)}
-              </T>
+              <FlashPrice value={row.close} />
               <T variant="small" color={changeColor(row.change_pct)} style={styles.tabular}>
                 {signedPct(row.change_pct, 2)}
               </T>
+              {row.ext ? (
+                <T variant="caption" color="textMuted" style={styles.tabular}>
+                  {row.ext.session === 'pre' ? '盘前' : '盘后'} {price(row.ext.price)}{' '}
+                  <T variant="caption" color={changeColor(row.ext.change_pct)}>
+                    {signedPct(row.ext.change_pct, 2)}
+                  </T>
+                </T>
+              ) : null}
             </View>
           </View>
 
@@ -250,6 +283,39 @@ function WatchRow({ row }: { row: Row }) {
       </Animated.View>
       <Animated.View style={[styles.rule, { backgroundColor: theme.border }, rule]} />
     </Sortable.Touchable>
+  );
+}
+
+/** 现价：比上一次高闪一下绿、低闪一下红。 */
+function FlashPrice({ value }: { value: number | null }) {
+  const theme = useTheme();
+  const prev = useRef(value);
+  const flash = useSharedValue(0);
+  const dir = useSharedValue(0);
+
+  useEffect(() => {
+    const d = tick(prev.current, value);
+    prev.current = value;
+    if (!d) return;
+    dir.set(d);
+    flash.set(1);
+    flash.set(withTiming(0, { duration: 900 }));
+  }, [value, flash, dir]);
+
+  const style = useAnimatedStyle(() => ({
+    backgroundColor: interpolateColor(
+      flash.value,
+      [0, 1],
+      [`${theme.background}00`, dir.value > 0 ? `${theme.up}38` : `${theme.down}38`],
+    ),
+  }));
+
+  return (
+    <Animated.View style={[styles.flash, style]}>
+      <T variant="number" style={styles.price}>
+        {price(value)}
+      </T>
+    </Animated.View>
   );
 }
 
@@ -287,6 +353,7 @@ const styles = StyleSheet.create({
   rowRight: { alignItems: 'flex-end', gap: 1 },
   ticker: { fontSize: 17, letterSpacing: -0.2 },
   price: { fontSize: 17 },
+  flash: { borderRadius: 4, paddingHorizontal: 4, marginRight: -4 },
   tabular: { fontVariant: ['tabular-nums'] },
   rowMeta: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   zoneBar: { flex: 1, minWidth: 28, marginHorizontal: Spacing.one },

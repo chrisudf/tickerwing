@@ -55,6 +55,23 @@ export type Row = {
 
 export type Watchlist = { scan: ScanMeta | null; custom: boolean; rows: Row[] };
 
+/** 盘前 / 盘后最新成交；change_pct 相对常规时段的价 */
+export type ExtQuote = { session: 'pre' | 'post'; price: number; change_pct: number | null; time: number };
+
+/** 实时报价（服务器向 Yahoo 取，缓存 15 秒）。price 是常规时段最新价，收盘后 = 收盘价 */
+export type Quote = {
+  price: number;
+  prev_close: number | null;
+  change: number | null;
+  change_pct: number | null;
+  time: number | null;
+  ext: ExtQuote | null;
+  market: 'pre' | 'regular' | 'post' | 'closed';
+};
+
+/** 取不到的票是 null */
+export type Quotes = { quotes: Record<string, Quote | null>; source: string };
+
 export type User = {
   name: string;
   is_owner: boolean;
