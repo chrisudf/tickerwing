@@ -42,7 +42,7 @@ const keys = {
   insider: (s: Session, ticker: string) => [s.serverUrl, 'insider', ticker] as const,
   offering: (s: Session, ticker: string) => [s.serverUrl, 'offering', ticker] as const,
   thisDevice: (s: Session) => [s.serverUrl, 'this-device'] as const,
-  quotes: (s: Session, tickers: string) => [s.serverUrl, QUOTES_KEY, tickers] as const,
+  quotes: (s: Session, tickers: string) => quotesKey(s.serverUrl, tickers),
 };
 
 export function useMe() {
@@ -60,7 +60,12 @@ export const QUOTES_KEY = 'quotes';
 export const QUOTE_POLL_MS = 15_000;          // 盘前、盘中、盘后
 export const QUOTE_IDLE_MS = 5 * 60_000;      // 休市时
 
-/** 自选页的实时报价。active = 页面在前台；app 切到后台时 react-query 自己会停。 */
+/** 一份名单的报价缓存键。推送（lib/stream）收到的价也写进这里。 */
+export function quotesKey(serverUrl: string, tickers: string) {
+  return [serverUrl, QUOTES_KEY, tickers] as const;
+}
+
+/** 自选页的实时报价（轮询）。active = 页面在前台、而且推送没连上；app 切到后台时 react-query 自己会停。 */
 export function useQuotes(tickers: string[], active: boolean) {
   const s = useAuthed();
   const list = tickers.join(',');

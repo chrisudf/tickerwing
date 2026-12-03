@@ -29,6 +29,7 @@ import {
 } from '@/lib/format';
 import { tick, withQuote, type LiveRow } from '@/lib/live';
 import { useQuotes, useReorderWatchlist, useWatchlist } from '@/lib/queries';
+import { useQuoteStream, type StreamState } from '@/lib/stream';
 
 const ICON = 44;
 
@@ -39,7 +40,9 @@ export default function WatchlistScreen() {
   const { data, error, isPending, isRefetching, refetch } = useWatchlist();
   const reorder = useReorderWatchlist();
   const focused = useIsFocused();
-  const quotes = useQuotes(data?.rows.map((r) => r.ticker) ?? [], focused);
+  const tickers = data?.rows.map((r) => r.ticker) ?? [];
+  const stream = useQuoteStream(tickers, focused);
+  const quotes = useQuotes(tickers, focused && !stream.connected);
 
   if (isPending) return <Placeholder loading />;
   if (!data)
@@ -62,7 +65,7 @@ export default function WatchlistScreen() {
         <Header
           scan={data.scan}
           stale={!!error}
-          live={liveLine(quotes.data?.quotes, quotes.dataUpdatedAt, !!quotes.error)}
+          live={liveLine(quotes.data?.quotes, quotes.dataUpdatedAt, !!quotes.error && !stream.connected, stream)}
         />
         {reorder.error ? (
           <T variant="small" color="down">
@@ -109,11 +112,14 @@ function liveLine(
   quotes: Record<string, Quote | null> | undefined,
   updatedAt: number,
   failed: boolean,
+  stream: StreamState,
 ): string | null {
   const any = Object.values(quotes ?? {}).find((q): q is Quote => !!q);
   if (!any || !updatedAt) return failed ? '实时报价取不到，显示扫描里的价' : null;
   const t = new Date(updatedAt).toLocaleTimeString('zh-CN', { hour12: false });
-  return `实时 · ${SESSION_LABEL[any.market]} · ${t} 更新${failed ? ' · 刚才那次没取到' : ''}`;
+  // 推送连着而且服务器的上游也通：逐笔；否则是 15 秒一次（轮询，或服务器在按 15 秒校价）
+  const how = stream.connected && stream.live ? '实时推送' : '实时 · 15 秒';
+  return `${how} · ${SESSION_LABEL[any.market]} · ${t} 更新${failed ? ' · 刚才那次没取到' : ''}`;
 }
 
 function Header({ scan, stale, live }: { scan: ScanMeta | null; stale: boolean; live: string | null }) {
