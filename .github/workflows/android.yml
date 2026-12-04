@@ -120,7 +120,21 @@ jobs:
         env:
           TW_KEYSTORE_PASSWORD: ${{ env.SIGN == 'true' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
           TW_KEY_ALIAS: ${{ env.SIGN == 'true' && secrets.ANDROID_KEY_ALIAS || '' }}
-        run: ./gradlew assembleRelease --no-daemon --build-cache -PreactNativeArchitectures=$ABIS
+        # 只在下载依赖/插件的网络错误时重试（最多 3 次）；编译错误直接失败，不白跑第二遍
+        run: |
+          for i in 1 2 3; do
+            set +e
+            ./gradlew assembleRelease --no-daemon --build-cache -PreactNativeArchitectures=$ABIS 2>&1 | tee gradle.log
+            rc=${PIPESTATUS[0]}
+            set -e
+            [ "$rc" -eq 0 ] && exit 0
+            if [ "$i" -lt 3 ] && grep -qE 'Could not (resolve|GET|HEAD|download)|Connection (reset|refused|timed out)|Read timed out|Remote host terminated|status code 5[0-9][0-9]|Received status code (429|5)' gradle.log; then
+              echo "::warning::Gradle 第 $i 次失败像是网络问题，30 秒后重试"
+              sleep 30
+              continue
+            fi
+            exit "$rc"
+          done
 
       - name: ccache stats
         if: always()
