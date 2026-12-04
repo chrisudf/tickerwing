@@ -49,6 +49,20 @@ export default function SettingsScreen() {
           {me.data ? <AccountActions hasPassword={me.data.user.has_password} /> : null}
         </Card>
 
+        {me.data?.user.is_owner ? (
+          <Card>
+            <SectionTitle>管理</SectionTitle>
+            <T variant="small" color="textMuted">
+              你是管理员：在这里给家人朋友发邀请码；有人忘了密码，给他生成一个重置码。
+            </T>
+            <Link href="/admin" asChild>
+              <Pressable accessibilityRole="button" accessibilityLabel="邀请和用户" style={styles.link}>
+                <T color="accent">邀请和用户</T>
+              </Pressable>
+            </Link>
+          </Card>
+        ) : null}
+
         <Card>
           <SectionTitle>名单和价值区</SectionTitle>
           <Line

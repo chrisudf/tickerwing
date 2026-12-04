@@ -6,6 +6,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ApiError,
   request,
+  type AdminInvite,
+  type AdminInvites,
+  type AdminUsers,
+  type ResetCode,
   SLOW_TIMEOUT_MS,
   type Card,
   type Company,
@@ -43,6 +47,8 @@ const keys = {
   insider: (s: Session, ticker: string) => [s.serverUrl, 'insider', ticker] as const,
   offering: (s: Session, ticker: string) => [s.serverUrl, 'offering', ticker] as const,
   thisDevice: (s: Session) => [s.serverUrl, 'this-device'] as const,
+  adminInvites: (s: Session) => [s.serverUrl, 'admin', 'invites'] as const,
+  adminUsers: (s: Session) => [s.serverUrl, 'admin', 'users'] as const,
   quotes: (s: Session, tickers: string) => quotesKey(s.serverUrl, tickers),
 };
 
@@ -327,6 +333,63 @@ export function useChangePassword() {
   return useMutation({
     mutationFn: (body: { old: string; new: string }) =>
       request<{ ok: boolean }>(s, '/me/password', { method: 'POST', body }),
+  });
+}
+
+// --------------------------------------------------------------------------
+// 管理员（is_owner）：邀请码、重置码、让人退出登录
+// --------------------------------------------------------------------------
+
+export function useAdminInvites() {
+  const s = useAuthed();
+  // 管理页的数据别人随时在改（有人注册、有人登录），每次进来都重新读
+  return useQuery({
+    queryKey: keys.adminInvites(s),
+    queryFn: () => request<AdminInvites>(s, '/admin/invites'),
+    staleTime: 0,
+  });
+}
+
+export function useAdminUsers() {
+  const s = useAuthed();
+  return useQuery({ queryKey: keys.adminUsers(s), queryFn: () => request<AdminUsers>(s, '/admin/users'), staleTime: 0 });
+}
+
+/** 发一个邀请码；返回里带明文 code，只有这一次 */
+export function useCreateInvite() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (note: string) =>
+      request<AdminInvite>(s, '/admin/invites', { method: 'POST', body: { note } }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.adminInvites(s) }),
+  });
+}
+
+export function useRevokeInvite() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      request<{ ok: boolean }>(s, `/admin/invites/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.adminInvites(s) }),
+  });
+}
+
+export function useResetCode() {
+  const s = useAuthed();
+  return useMutation({
+    mutationFn: (uid: number) => request<ResetCode>(s, `/admin/users/${uid}/reset-code`, { method: 'POST' }),
+  });
+}
+
+export function useSignOutUser() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (uid: number) =>
+      request<{ ok: boolean; revoked: number }>(s, `/admin/users/${uid}/sign-out`, { method: 'POST' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.adminUsers(s) }),
   });
 }
 

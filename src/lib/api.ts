@@ -79,8 +79,41 @@ export type User = {
   has_password: boolean;
 };
 
-/** 注册和密码登录的返回 */
+/** 注册、密码登录、重置密码的返回 */
 export type AuthResult = { token: string; user: User };
+
+/** 管理员看的邀请码。明文 code 只在刚生成时有 */
+export type AdminInvite = {
+  id: string;
+  note: string;
+  created: number;
+  expires: number;
+  used_by: string | null;
+  used_at: number | null;
+  code?: string;
+};
+
+export type AdminInvites = { invites: AdminInvite[]; days: number };
+
+export type AdminUser = {
+  id: number;
+  name: string;
+  is_owner: boolean;
+  created: number;
+  /** 最近一次用 token 的时间（一小时内的不细分）；从没登录过是 null */
+  last_seen: number | null;
+  /** 登录着的设备数 */
+  sessions: number;
+  /** 登记了推送的设备数 */
+  devices: number;
+  has_password: boolean;
+  /** 是不是正在看的这个管理员自己 */
+  me: boolean;
+};
+
+export type AdminUsers = { users: AdminUser[]; token_idle_days: number };
+
+export type ResetCode = { code: string; name: string; minutes: number };
 
 export type Me = {
   user: User;

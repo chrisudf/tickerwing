@@ -109,6 +109,7 @@ function RootNavigator() {
         <Stack.Screen name="financials/[symbol]" options={{ title: '' }} />
         <Stack.Screen name="insider/[symbol]" options={{ title: '' }} />
         <Stack.Screen name="edit-watchlist" options={{ presentation: 'modal', title: '编辑名单' }} />
+        <Stack.Screen name="admin" options={{ title: '邀请和用户' }} />
       </Stack.Protected>
       <Stack.Protected guard={!session}>
         <Stack.Screen name="login" options={{ headerShown: false }} />

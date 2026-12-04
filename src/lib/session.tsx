@@ -12,6 +12,8 @@ type SessionContextValue = {
   signInWithPassword: (serverUrl: string, username: string, password: string) => Promise<void>;
   /** 用邀请码注册，成功后直接登录；失败抛 ApiError */
   register: (serverUrl: string, invite: string, username: string, password: string) => Promise<void>;
+  /** 凭管理员给的重置码设新密码，成功后直接登录；失败抛 ApiError */
+  resetPassword: (serverUrl: string, username: string, code: string, password: string) => Promise<void>;
   /** 用服务器上发的 token 登录：先向服务器验一遍，通过了才存；失败抛 ApiError */
   signInWithToken: (serverUrl: string, token: string) => Promise<void>;
   /** 退出：摘掉这台设备的推送、让服务器作废这个 token、清本机 */
@@ -83,6 +85,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     await adopt({ serverUrl: url, token: result.token });
   };
 
+  const resetPassword = async (serverUrl: string, username: string, code: string, password: string) => {
+    const url = serverOrThrow(serverUrl);
+    if (!username.trim() || !code.trim()) throw new ApiError(0, '请填用户名和重置码');
+    const result = await publicPost<AuthResult>(url, '/auth/reset', {
+      username: username.trim(),
+      code: code.trim(),
+      password,
+    });
+    await adopt({ serverUrl: url, token: result.token });
+  };
+
   const signInWithToken = async (serverUrl: string, token: string) => {
     const next: Session = { serverUrl: serverOrThrow(serverUrl), token: token.trim() };
     if (!next.token) throw new ApiError(0, '请填 token');
@@ -106,7 +119,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <SessionContext value={{ session, isLoading, signInWithPassword, register, signInWithToken, signOut, forget }}>
+    <SessionContext
+      value={{ session, isLoading, signInWithPassword, register, resetPassword, signInWithToken, signOut, forget }}>
       {children}
     </SessionContext>
   );
