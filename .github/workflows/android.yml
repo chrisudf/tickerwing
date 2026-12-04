@@ -72,15 +72,18 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # 默认只有 main（默认分支）上的构建会写 Gradle 缓存，其余只读
+      # 只有 main 上的 push（暖缓存）写 Gradle 缓存；手动构建即使在 main 上也只读
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ env.WARM_ONLY != 'true' }}
 
+      # 保存时 key 末尾带时间戳，恢复时按 key 前缀找最新的一份（GitHub 缓存的前缀匹配）
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: android-${{ hashFiles('package-lock.json') }}
           max-size: 2G
-          # 和 Gradle 缓存同一规则：只有 main 写
-          save: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+          # 和 Gradle 缓存同一规则：只有 main 上的 push 写
+          save: ${{ env.WARM_ONLY == 'true' }}
 
       - run: npm ci
 
