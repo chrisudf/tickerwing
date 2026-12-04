@@ -58,6 +58,9 @@ jobs:
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: 'true'
       CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      # NDK 的 clang 每次构建都重新装，mtime 每次不同；默认按 mtime 认编译器会让缓存全部失效
+      # （12/04 实测跨次命中 8/340），改按编译器内容认
+      CCACHE_COMPILERCHECK: content
       SIGN: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/build-')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     steps:
       - uses: actions/checkout@v4
