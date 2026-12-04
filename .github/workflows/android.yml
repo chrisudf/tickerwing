@@ -1,14 +1,29 @@
 name: Android APK
 
-# 合并到 main 不打包。要出包时：
+# 合并到 main 不出包。要出包时：
 #   - 推一个 build-* tag（如 build-20261204-1）→ 打 APK 并建 GitHub Release（预发布，APK 附在里面，长期保留）
-#   - Actions 页面 "Run workflow" → 手动打任意分支，APK 在 artifact "apk" 里，保留 14 天
+#   - Actions 页面 "Run workflow" → 手动打任意分支，APK 在 artifact "apk" 里，保留 14 天；
+#     勾上 x86_64 才会带模拟器用的 x86_64（默认只打真机 arm64，C++ 少编一遍）
 # 改了本文件 / app.json / 依赖的 PR 也会打一次，确认合并后不会打坏。
+# 这几样文件合并到 main 时也会跑一次，但只为写缓存（Gradle + ccache），不出包、不签名、不传 APK：
+# 缓存只有 main 上的构建能写，tag / PR / 手动构建只读它（PR 代码写不进缓存，污染不了正式包）。
 # 稳定后再加 v* 正式版本 tag（用 tag 设 versionName）。
 on:
   push:
     tags: ['build-*']
+    # tag 推送不看 paths；main 只在下面这些文件改了时跑（暖缓存）
+    branches: [main]
+    paths:
+      - .github/workflows/android.yml
+      - app.json
+      - package.json
+      - package-lock.json
   workflow_dispatch:
+    inputs:
+      x86_64:
+        description: 同时打 x86_64（模拟器用）
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/android.yml
@@ -34,6 +49,15 @@ jobs:
       EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL }}
       # 只有可信的代码才拿得到签名密钥：推 build-* tag，或在 main 上手动 Run workflow。
       # 别的分支手动跑、PR 构建都照旧用 debug 密钥（那些代码会在这个 job 里执行，可能把密钥带走）
+      # main 上的推送只写缓存
+      WARM_ONLY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      ABIS: ${{ inputs.x86_64 && 'arm64-v8a,x86_64' || 'arm64-v8a' }}
+      # ccache：CMake 读这两个环境变量当编译器前缀，RN 各库的 C++ 编译结果跨次复用
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
       SIGN: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/build-')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     steps:
       - uses: actions/checkout@v4
@@ -48,7 +72,18 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      # 只有 main 上的 push（暖缓存）写 Gradle 缓存；手动构建即使在 main 上也只读
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ env.WARM_ONLY != 'true' }}
+
+      # 保存时 key 末尾带时间戳，恢复时按 key 前缀找最新的一份（GitHub 缓存的前缀匹配）
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: android-${{ hashFiles('package-lock.json') }}
+          max-size: 2G
+          # 和 Gradle 缓存同一规则：只有 main 上的 push 写
+          save: ${{ env.WARM_ONLY == 'true' }}
 
       - run: npm ci
 
@@ -76,21 +111,27 @@ jobs:
       - name: Set versionCode
         run: sed -i -E "s/versionCode [0-9]+/versionCode ${{ github.run_number }}/" android/app/build.gradle
 
-      # 只打真机 arm64 + 模拟器 x86_64，省一半时间
+      # 默认只打真机 arm64；--build-cache 复用 Java/Kotlin 等任务的输出
       - name: Gradle assembleRelease
         working-directory: android
         env:
           TW_KEYSTORE_PASSWORD: ${{ env.SIGN == 'true' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
           TW_KEY_ALIAS: ${{ env.SIGN == 'true' && secrets.ANDROID_KEY_ALIAS || '' }}
-        run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64
+        run: ./gradlew assembleRelease --no-daemon --build-cache -PreactNativeArchitectures=$ABIS
+
+      - name: ccache stats
+        if: always()
+        run: ccache -s
 
       # 把签名证书的指纹打在日志里：和 README 里记的对得上，才是正式密钥签的
       - name: Show signing certificate
+        if: env.WARM_ONLY != 'true'
         run: |
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$apksigner" verify --print-certs android/app/build/outputs/apk/release/app-release.apk | grep -E "SHA-256|DN"
 
       - name: Rename APK
+        if: env.WARM_ONLY != 'true'
         id: apk
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -102,6 +143,7 @@ jobs:
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
+        if: env.WARM_ONLY != 'true'
         with:
           name: apk
           path: ${{ steps.apk.outputs.name }}
