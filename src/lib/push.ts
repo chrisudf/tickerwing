@@ -19,10 +19,11 @@ export type PushAvailability =
 /** 这台设备 / 这个安装包能不能用推送；不能时给一句人话。 */
 export function pushAvailability(): PushAvailability {
   if (Constants.executionEnvironment === ExecutionEnvironment.StoreClient) {
-    return { ok: false, reason: 'Expo Go 里收不到推送，要装开发版才行。' };
+    return { ok: false, reason: '调试用的 Expo Go 里收不到推送，要装正式安装包。' };
   }
+  // 安装包里没有 EAS 项目 id（app.json 的 extra.eas.projectId）。这句是给用户看的，不提配置
   if (!projectId()) {
-    return { ok: false, reason: '还没配置 EAS 项目（app.json 里的 extra.eas.projectId）。' };
+    return { ok: false, reason: '这个版本的安装包还不支持推送，等后面的版本。' };
   }
   return { ok: true };
 }

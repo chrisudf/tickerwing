@@ -1,7 +1,7 @@
 import { describe, expect, jest, test } from '@jest/globals';
 
 import { ApiError, type FeedItem, type Row, type Watchlist } from '@/lib/api';
-import { groupByDate, sectionLabel } from '@/lib/feed';
+import { groupByDate, sectionLabel, todayET } from '@/lib/feed';
 import { PE_POLL_MS, reorderRows, watchlistPePoll, withAnnualFallback } from '@/lib/queries';
 
 const row = (ticker: string): Row => ({
@@ -75,18 +75,27 @@ describe('动态按日期分段', () => {
 });
 
 describe('动态里日期后面的说明', () => {
-  const scan = '2026-12-03T16:05:00-05:00';
+  const today = '2026-12-03';
 
-  test('还没到的日子写清楚是几天后', () => {
-    expect(sectionLabel('2026-12-09', scan)).toBe('2026-12-09 · 6 天后');
-    expect(sectionLabel('2026-12-04', scan)).toBe('2026-12-04 · 明天');
-    expect(sectionLabel('2026-12-03', scan)).toBe('2026-12-03 · 这份扫描当天');
+  test('按今天（美东）数几天后、几天前', () => {
+    expect(sectionLabel('2026-12-09', today)).toBe('2026-12-09 · 6 天后');
+    expect(sectionLabel('2026-12-04', today)).toBe('2026-12-04 · 明天');
+    expect(sectionLabel('2026-12-03', today)).toBe('2026-12-03 · 今天');
+    expect(sectionLabel('2026-12-02', today)).toBe('2026-12-02 · 昨天');
+    expect(sectionLabel('2026-12-01', today)).toBe('2026-12-01 · 2 天前');
   });
 
-  test('过去的日子、没有日期、没有扫描时间：只写原样', () => {
-    expect(sectionLabel('2026-12-01', scan)).toBe('2026-12-01');
-    expect(sectionLabel('日期不明', scan)).toBe('日期不明');
+  test('没有日期、不知道今天：只写原样', () => {
+    expect(sectionLabel('日期不明', today)).toBe('日期不明');
     expect(sectionLabel('2026-12-09', null)).toBe('2026-12-09');
+  });
+
+  test('今天按美东算，不按手机时区', () => {
+    // 悉尼 12-05 上午 = 美东 12-04 下午
+    expect(todayET(new Date('2026-12-04T22:00:00Z'))).toBe('2026-12-04');
+    // 美东 12-04 晚上 23:30 = UTC 12-05 04:30
+    expect(todayET(new Date('2026-12-05T04:30:00Z'))).toBe('2026-12-04');
+    expect(todayET(new Date('2026-12-05T05:30:00Z'))).toBe('2026-12-05');
   });
 });
 

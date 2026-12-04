@@ -14,14 +14,36 @@ export function groupByDate(items: FeedItem[]): { title: string; data: FeedItem[
 }
 
 /**
- * 分段标题：日期后面带一句它相对这份扫描是哪天。财报和除息是还没到的事，排在最上面，
+ * 美东时间的今天（'YYYY-MM-DD'）。动态里的日期（财报、除息、申报）都是美东的日子，
+ * 「明天 / 几天后」要按美东的今天数，不按扫描那天、也不按这台手机所在时区。
+ */
+export function todayET(now: Date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(now);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value;
+    const [y, m, d] = [get('year'), get('month'), get('day')];
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // 没有时区数据的环境：退回固定的 UTC−5（夏令时差一小时，只在半夜前后差一天）
+  }
+  return new Date(now.getTime() - 5 * 3_600_000).toISOString().slice(0, 10);
+}
+
+/**
+ * 分段标题：日期后面带一句它离今天（美东）几天。财报和除息是还没到的事，排在最上面，
  * 不写清楚会被当成已经发生的。
  */
-export function sectionLabel(date: string, scanDate: string | null | undefined): string {
-  const n = daysBetween(scanDate, date);
+export function sectionLabel(date: string, today: string | null | undefined): string {
+  const n = daysBetween(today, date);
   if (n == null) return date;
-  if (n === 0) return `${date} · 这份扫描当天`;
+  if (n === 0) return `${date} · 今天`;
   if (n === 1) return `${date} · 明天`;
   if (n > 1) return `${date} · ${n} 天后`;
-  return date;
+  if (n === -1) return `${date} · 昨天`;
+  return `${date} · ${-n} 天前`;
 }

@@ -102,13 +102,15 @@ export default function SettingsScreen() {
             </View>
           </View>
           <Divider />
+          {/* 中文断行写成字符串拼接：JSX 里换行会变成一个空格 */}
           <T variant="small" color="textSecondary">
-            这里的内容是公开数据的整理，不是投资建议：状态、价值区、提醒都是按固定规则算出来的，
-            不考虑你的资金、持仓和承受能力。买卖自己判断。
+            {'这里的内容是公开数据的整理，不是投资建议：状态、价值区、提醒都是按固定规则算出来的，' +
+              '不考虑你的资金、持仓和承受能力。买卖自己判断。'}
           </T>
           <T variant="small" color="textMuted">
-            财务、申报、内部人交易来自美国证监会（SEC EDGAR）。股价是延迟的收盘或盘中数据，一天只在
-            开盘后和收盘前各更新一次，不是实时行情。
+            {'财务、申报、内部人交易来自美国证监会（SEC EDGAR）。自选和个股页的现价是第三方行情，' +
+              '盘前、盘中、盘后跟着更新，可能有几秒到几分钟的延迟，不能当下单依据。' +
+              '状态标签、价值区判断、PE 和提醒按每天开盘后、收盘前的两次扫描算，不随现价实时变。'}
           </T>
         </Card>
 
@@ -261,6 +263,10 @@ function NotifyCard() {
   const toggle = useTogglePush();
   const available = pushAvailability();
   const on = registered.data === true;
+  // 下面的开关对账号的所有设备生效：这台收不到、又没有别的设备登记过，或者服务器没开推送，
+  // 拨了也没用，先灰掉
+  const switchesUseless =
+    !!notify.data && (!notify.data.server_enabled || (!available.ok && notify.data.devices === 0));
 
   return (
     <Card>
@@ -290,8 +296,11 @@ function NotifyCard() {
 
       <Divider />
       <T variant="small" color="textMuted">
-        一份扫描最多推一条。下面的开关对这个账号的所有设备生效
-        {notify.data ? `（已登记 ${notify.data.devices} 台）` : ''}。
+        {switchesUseless
+          ? '现在没有能收推送的设备，下面的开关先不用设。'
+          : `一份扫描最多推一条。下面的开关对这个账号的所有设备生效${
+              notify.data ? `（已登记 ${notify.data.devices} 台）` : ''
+            }。`}
       </T>
       {CATEGORIES.map((c) => (
         <View key={c.key} style={styles.switchRow}>
@@ -304,7 +313,7 @@ function NotifyCard() {
           <Switch
             accessibilityLabel={c.label}
             value={notify.data?.prefs[c.key] ?? false}
-            disabled={!notify.data}
+            disabled={!notify.data || switchesUseless}
             onValueChange={(value) => savePrefs.mutate({ [c.key]: value })}
             trackColor={{ true: theme.accent, false: theme.backgroundSelected }}
           />
@@ -316,7 +325,7 @@ function NotifyCard() {
         // 服务器上的值变了（保存成功、别的设备改了）就重起一份草稿
         key={notify.data?.quiet ? `${notify.data.quiet.start}-${notify.data.quiet.end}` : 'off'}
         quiet={notify.data?.quiet ?? null}
-        ready={!!notify.data}
+        ready={!!notify.data && !switchesUseless}
         busy={savePrefs.isPending}
         onSave={(quiet) => savePrefs.mutate({ quiet })}
       />

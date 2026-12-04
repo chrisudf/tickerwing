@@ -7,7 +7,7 @@ import { Placeholder, T } from '@/components/ui';
 import { Spacing, type ThemeColor } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { FeedItem, Tier } from '@/lib/api';
-import { groupByDate, sectionLabel } from '@/lib/feed';
+import { groupByDate, sectionLabel, todayET } from '@/lib/feed';
 import { scanLine } from '@/lib/format';
 import { useFeed } from '@/lib/queries';
 
@@ -36,6 +36,9 @@ export default function FeedScreen() {
   if (!data)
     return <Placeholder message={error?.message ?? '读取失败'} onRetry={() => void refetch()} />;
 
+  // 每次渲染（切回这一页、下拉刷新）重算，过了美东零点「明天」会变成「今天」
+  const today = todayET();
+
   return (
     <TabScreen>
       <SectionList
@@ -48,7 +51,7 @@ export default function FeedScreen() {
         renderItem={({ item }) => <FeedRow item={item} />}
         renderSectionHeader={({ section }) => (
           <T variant="meta" color="textMuted" style={styles.sectionHeader}>
-            {sectionLabel(section.title, data.scan?.generated_et)}
+            {sectionLabel(section.title, today)}
           </T>
         )}
         ListHeaderComponent={

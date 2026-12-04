@@ -59,10 +59,19 @@ export function SectionTitle({ children, right }: { children: ReactNode; right?:
   );
 }
 
-export function StateBadge({ state, label }: { state: StateCode | null; label: string | null }) {
+export function StateBadge({
+  state,
+  label,
+  color: override,
+}: {
+  state: StateCode | null;
+  label: string | null;
+  /** 不按 state 取色时传（比如跌破价值区用 down） */
+  color?: ThemeColor;
+}) {
   const theme = useTheme();
   if (!label) return null;
-  const color = theme[stateColor(state)];
+  const color = theme[override ?? stateColor(state)];
   return (
     // 底色 = 同一个颜色的 ~14% 不透明度
     <View style={[styles.badge, { backgroundColor: `${color}24` }]}>
