@@ -20,9 +20,22 @@ const RELEASE_CONFIG = `        release {
         }
 `;
 
+/** 已经是这个脚本改出来的样子：signingConfigs.release 在，buildTypes.release 也指向它。 */
+function isPatched(src) {
+  if (!src.includes('    signingConfigs {\n' + RELEASE_CONFIG)) return false;
+  const rel = src.search(/\n {8}release \{\n(?! {12}storeFile)/);
+  if (rel < 0) return false;
+  const block = src.slice(rel, src.indexOf('\n        }', rel + 1));
+  return block.includes('signingConfig signingConfigs.release') && !block.includes('signingConfigs.debug');
+}
+
 /** 返回改好的 build.gradle 文本；模板对不上就抛错（宁可打包失败，也不要悄悄签成 debug）。 */
+
 function patch(src) {
-  if (src.includes("System.getenv('TW_KEYSTORE_FILE')")) return src; // 已经改过
+  if (isPatched(src)) return src; // 已经改过：两处都要对上才算
+  if (src.includes("System.getenv('TW_KEYSTORE_FILE')")) {
+    throw new Error('build.gradle 里已经有 TW_KEYSTORE_FILE，但不是这个脚本改出来的样子，不敢再改');
+  }
   const open = src.indexOf('    signingConfigs {\n');
   if (open < 0) throw new Error('build.gradle 里找不到 signingConfigs 块');
   const insertAt = open + '    signingConfigs {\n'.length;

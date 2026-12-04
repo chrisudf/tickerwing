@@ -225,7 +225,7 @@ npx expo-doctor
 
 ### 测试
 
-`npm test` 跑 `test/` 下的 10 个文件、104 个用例，一两秒跑完，不联网、不需要模拟器：
+`npm test` 跑 `test/` 下的 10 个文件、105 个用例，一两秒跑完，不联网、不需要模拟器：
 
 | 文件 | 测什么 |
 |---|---|
@@ -249,9 +249,9 @@ npx expo-doctor
 合并到 main 不打包。要出包时在 main 上推一个 `build-YYYYMMDD-N` tag，GitHub Actions 打 APK
 （约 20 分钟）并建一个预发布 Release，APK 附在里面。
 
-**签名**：tag 构建和手动 Run workflow 用正式密钥签（`scripts/release-signing.js` 在 prebuild 之后把
+**签名**：tag 构建和在 main 上手动 Run workflow 用正式密钥签（`scripts/release-signing.js` 在 prebuild 之后把
 release 的签名改成从环境变量读）。密钥在仓库 Secrets 里：`ANDROID_KEYSTORE_BASE64`（PKCS12 文件的
-base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。PR 构建不碰密钥，照旧用公开的 debug 密钥
+base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。PR 构建和别的分支手动跑不碰密钥，照旧用公开的 debug 密钥
 （PR 里的代码会在打包 job 里跑，不该拿得到签名密钥）。
 
 正式证书的 SHA-256 指纹（打包日志里 "Show signing certificate" 一步会打出来，对得上才是正式密钥签的）：

@@ -49,6 +49,13 @@ describe('release 包改用正式密钥', () => {
     expect(patch(patch(GRADLE))).toBe(patch(GRADLE));
   });
 
+  test('只是文本里提到了环境变量，不算改过：报错而不是放过', () => {
+    const noisy = GRADLE.replace('android {\n', "android {\n    // System.getenv('TW_KEYSTORE_FILE')\n");
+    expect(() => patch(noisy)).toThrow('不敢再改');
+    const half = patch(GRADLE).replace('signingConfig signingConfigs.release', 'signingConfig signingConfigs.debug');
+    expect(() => patch(half)).toThrow('不敢再改');
+  });
+
   test('模板对不上就报错，不悄悄签成 debug', () => {
     expect(() => patch('android {\n}\n')).toThrow('signingConfigs');
     const noDebugSigning = GRADLE.replace(
