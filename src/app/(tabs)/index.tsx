@@ -220,6 +220,7 @@ function WatchRow({ row }: { row: LiveRow }) {
   const sub: string[] = [];
   if (row.pe?.ttm_pe != null)
     sub.push(`PE ${row.pe.ttm_pe.toFixed(1)}x · 10 年 ${pctRank(row.pe.r10)}`);
+  else if (row.pe_pending) sub.push('PE 计算中…');
   if (row.earnings) sub.push(`财报 ${shortDate(row.earnings)}`);
   if (!row.in_scan) sub.push('刚加的，下一次扫描后才有数据');
   else if (row.error) sub.push('这次扫描取数失败');
