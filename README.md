@@ -225,7 +225,7 @@ npx expo-doctor
 
 ### 测试
 
-`npm test` 跑 `test/` 下的 9 个文件、90 个用例，一两秒跑完，不联网、不需要模拟器：
+`npm test` 跑 `test/` 下的 10 个文件、104 个用例，一两秒跑完，不联网、不需要模拟器：
 
 | 文件 | 测什么 |
 |---|---|
@@ -237,11 +237,31 @@ npx expo-doctor
 | `live.test.ts` | 实时报价叠到一行上：价、涨跌、价值区位置（和服务器同一套写法）；取不到退回扫描价；跳价方向 |
 | `stream.test.tsx` | 推送：地址、重连退避、推来的价叠进报价缓存；先发 token 再发名单；换名单不重连；离开页面断开 |
 | `selection.test.ts` | 编辑名单的多选：勾一只、全选 / 取消全选、批量移除后其余顺序不变 |
+| `release-signing.test.ts` | 出包时把 release 的签名换成正式密钥：只改 release、跑两次一样、模板对不上就报错 |
 | `components.test.tsx` | 图标（没登录 / 取图 / 取不到换字母方块）、状态标签、按钮、占位页 |
 
 为了能测，把几段算法从页面里拎成了单独的函数（`zoneBarPosition`、`reorderRows`、`groupByDate`、
 `parseSession` 等），行为没变。页面本身（整屏的渲染、导航、拖动手势）没有自动测试，靠模拟器里看。
 `test/setup.js` 里给 AsyncStorage 和推送模块放了替身。
+
+## 出安卓包
+
+合并到 main 不打包。要出包时在 main 上推一个 `build-YYYYMMDD-N` tag，GitHub Actions 打 APK
+（约 20 分钟）并建一个预发布 Release，APK 附在里面。
+
+**签名**：tag 构建和手动 Run workflow 用正式密钥签（`scripts/release-signing.js` 在 prebuild 之后把
+release 的签名改成从环境变量读）。密钥在仓库 Secrets 里：`ANDROID_KEYSTORE_BASE64`（PKCS12 文件的
+base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。PR 构建不碰密钥，照旧用公开的 debug 密钥
+（PR 里的代码会在打包 job 里跑，不该拿得到签名密钥）。
+
+正式证书的 SHA-256 指纹（打包日志里 "Show signing certificate" 一步会打出来，对得上才是正式密钥签的）：
+
+```
+58:77:DC:42:19:4E:D6:4D:22:BE:B8:71:C1:03:2A:45:2F:63:92:7B:DF:66:F9:26:2F:9B:45:BF:10:1E:32:CA
+```
+
+**keystore 丢了就再也出不了能覆盖安装的新包**，所有人只能卸载重装。原件不进仓库，在仓库外另备份。
+`build-20261204-1` 及之前的包是 debug 密钥签的，换装正式签名的包要先卸载一次。
 
 ## 账号
 
