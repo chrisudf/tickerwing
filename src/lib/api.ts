@@ -195,6 +195,19 @@ export type VolumeProfile = {
   partial: boolean | null;
 };
 
+/** 价格走势的区间（服务器 mobile_chart.RANGES） */
+export type ChartRange = '3M' | '6M' | '1Y' | '5Y';
+
+/** /chart/{ticker}：日线收盘（按拆股调整）和 20 / 200 日线，四个数组一样长 */
+export type PriceChart = {
+  ticker: string;
+  range: ChartRange;
+  dates: string[];
+  close: number[];
+  sma20: (number | null)[];
+  sma200: (number | null)[];
+};
+
 export type Card = {
   ticker: string;
   scan: ScanMeta | null;
