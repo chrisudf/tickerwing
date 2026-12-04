@@ -1,0 +1,50 @@
+/**
+ * 管理页用到的几段文字处理，拎出来好测。时间都是服务器给的 Unix 秒。
+ */
+import type { AdminInvite } from '@/lib/api';
+
+/** 邀请码现在的状态：未用（几号到期）/ 已用（谁）/ 已过期 */
+export function inviteState(inv: AdminInvite, nowSec: number): { label: string; open: boolean } {
+  if (inv.used_by) return { label: `已用 · ${inv.used_by}`, open: false };
+  if (nowSec > inv.expires) return { label: '已过期', open: false };
+  return { label: `未用 · ${shortDate(inv.expires)} 到期`, open: true };
+}
+
+/** 「刚刚 / 3 小时前 / 5 天前」；null = 从没用过 */
+export function ago(ts: number | null, nowSec: number): string {
+  if (ts == null) return '从没登录';
+  const s = Math.max(0, nowSec - ts);
+  if (s < 3600) return '一小时内';
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+  if (s < 86400 * 60) return `${Math.floor(s / 86400)} 天前`;
+  return shortDate(ts);
+}
+
+/** MM-DD（本机时区） */
+export function shortDate(ts: number): string {
+  const d = new Date(ts * 1000);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** 重置码按 4 位一组显示，好照着念；服务器不在乎横线 */
+export function groupCode(code: string): string {
+  return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+}
+
+/** 发给对方的话：邀请码 */
+export function inviteMessage(code: string, serverUrl: string, days: number): string {
+  return (
+    `TickerWing 邀请码：${code}\n` +
+    `${days} 天内有效，只能用一次。打开 app 选「注册」，服务器地址填 ${serverUrl}，` +
+    `再填这个邀请码，用户名和密码自己设。`
+  );
+}
+
+/** 发给对方的话：重置码 */
+export function resetMessage(code: string, name: string, minutes: number): string {
+  return (
+    `TickerWing 重置码：${groupCode(code)}\n` +
+    `${minutes} 分钟内有效，只能用一次。在登录页点「忘记密码」，用户名填 ${name}，` +
+    `再填这个重置码和新密码。`
+  );
+}

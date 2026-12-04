@@ -1,0 +1,49 @@
+import { describe, expect, test } from '@jest/globals';
+
+import { ago, groupCode, inviteMessage, inviteState, resetMessage } from '@/lib/admin';
+import type { AdminInvite } from '@/lib/api';
+
+const NOW = 1_800_000_000;
+const inv = (over: Partial<AdminInvite> = {}): AdminInvite => ({
+  id: 'abcdefabcdef',
+  note: '给妈妈',
+  created: NOW - 86400,
+  expires: NOW + 29 * 86400,
+  used_by: null,
+  used_at: null,
+  ...over,
+});
+
+describe('管理页', () => {
+  test('邀请码状态：未用可作废，用过和过期的不行', () => {
+    expect(inviteState(inv(), NOW)).toMatchObject({ open: true });
+    expect(inviteState(inv(), NOW).label).toMatch(/^未用 · \d\d-\d\d 到期$/);
+    expect(inviteState(inv({ used_by: 'mom', used_at: NOW }), NOW)).toEqual({ label: '已用 · mom', open: false });
+    expect(inviteState(inv({ expires: NOW - 1 }), NOW)).toEqual({ label: '已过期', open: false });
+  });
+
+  test('最近活跃的说法', () => {
+    expect(ago(null, NOW)).toBe('从没登录');
+    expect(ago(NOW - 60, NOW)).toBe('一小时内');
+    expect(ago(NOW + 60, NOW)).toBe('一小时内'); // 手机时钟慢一点也不出负数
+    expect(ago(NOW - 3 * 3600, NOW)).toBe('3 小时前');
+    expect(ago(NOW - 5 * 86400, NOW)).toBe('5 天前');
+    expect(ago(NOW - 90 * 86400, NOW)).toMatch(/^\d\d-\d\d$/);
+  });
+
+  test('重置码 4 位一组，别的长度原样', () => {
+    expect(groupCode('ABCD2345')).toBe('ABCD-2345');
+    expect(groupCode('ABC')).toBe('ABC');
+  });
+
+  test('分享出去的话带上该填的东西', () => {
+    const m = inviteMessage('Xy_9-abc', 'https://example.com', 30);
+    expect(m).toContain('Xy_9-abc');
+    expect(m).toContain('https://example.com');
+    expect(m).toContain('30 天');
+    const r = resetMessage('ABCD2345', 'mom', 15);
+    expect(r).toContain('ABCD-2345');
+    expect(r).toContain('用户名填 mom');
+    expect(r).toContain('15 分钟');
+  });
+});
