@@ -29,7 +29,9 @@ export function PriceChartCard({ ticker, zone }: { ticker: string; zone: Zone | 
   const mode: Mode = useColorScheme() === 'dark' ? 'dark' : 'light';
   const [range, setRange] = useState<ChartRange>('1Y');
   const { data, error, isPending, isPlaceholderData } = usePriceChart(ticker, range);
-  const label = RANGES.find((r) => r.key === range)?.label ?? range;
+  // 摘要按手上这份数据的区间写：切区间时占位的还是上一份
+  const shownRange = data?.range ?? range;
+  const label = RANGES.find((r) => r.key === shownRange)?.label ?? shownRange;
 
   const summary = data ? priceSummary(data.close) : null;
   const zoneShown = data ? priceExtent(data, zone).zoneShown : false;
@@ -94,7 +96,7 @@ export function PriceChartCard({ ticker, zone }: { ticker: string; zone: Zone | 
             </T>
           </View>
         ))}
-        {zone ? (
+        {zone && data ? (
           <View style={styles.legendItem}>
             <View style={[styles.band, { backgroundColor: seriesColor(mode, 3) }]} />
             <T variant="caption" color="textMuted">

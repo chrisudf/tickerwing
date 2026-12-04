@@ -144,7 +144,8 @@ export function usePriceChart(ticker: string, range: ChartRange) {
     queryKey: keys.chart(s, ticker, range),
     queryFn: () => request<PriceChart>(s, `/chart/${encodeURIComponent(ticker)}?range=${range}`),
     staleTime: CHART_STALE_MS,
-    placeholderData: (prev) => prev,
+    // 只有同一只票才拿上一份占位，换票时不能显示别的票的走势
+    placeholderData: (prev) => (prev?.ticker.toUpperCase() === ticker.toUpperCase() ? prev : undefined),
   });
 }
 

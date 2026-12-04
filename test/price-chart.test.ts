@@ -1,6 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 
-import { buildPriceChart, niceStep, priceExtent, priceSummary, type PriceChartData } from '@/lib/chart-theme';
+import { buildPriceChart, niceStep, priceExtent, priceSummary, priceTick, type PriceChartData } from '@/lib/chart-theme';
 
 const data: PriceChartData = {
   dates: ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'],
@@ -47,5 +47,15 @@ describe('价格走势', () => {
     expect(withZone[1].areaStyle.color).toBe('rgba(237,161,0,0.18)');
     const none = series(buildPriceChart('dark', data, null, true));
     expect(none.map((s) => s.name)).toEqual(['200 日线', '20 日线', '收盘']);
+  });
+});
+
+describe('priceTick', () => {
+  test('按步长定小数位', () => {
+    expect(priceTick(200, 50)).toBe('200');
+    expect(priceTick(12.5, 2.5)).toBe('12.5');
+    expect(priceTick(1.25, 0.25)).toBe('1.25');
+    expect(priceTick(0.075, 0.025)).toBe('0.075');
+    expect(priceTick(3, 0.5)).toBe('3.0');
   });
 });

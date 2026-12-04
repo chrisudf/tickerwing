@@ -357,8 +357,10 @@ export function withAlpha(hex: string, alpha: number): string {
 }
 
 /** 刻度按步长定小数位：整数步长不带小数 */
-function priceTick(v: number, step: number): string {
-  return v.toFixed(step >= 1 ? 0 : step >= 0.1 ? 1 : 2);
+/** 纵轴刻度：小数位跟着步长走（2.5 → 1 位，0.25 → 2 位），标签和网格线对得上。 */
+export function priceTick(v: number, step: number): string {
+  const frac = String(Number(step.toPrecision(6))).split('.')[1] ?? '';
+  return v.toFixed(Math.min(frac.length, 6));
 }
 
 /** 横轴标签：一年以内写月-日，五年写年-月。 */
