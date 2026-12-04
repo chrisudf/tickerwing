@@ -2,7 +2,7 @@ import { describe, expect, jest, test } from '@jest/globals';
 
 import { ApiError, type FeedItem, type Row, type Watchlist } from '@/lib/api';
 import { groupByDate, sectionLabel } from '@/lib/feed';
-import { reorderRows, withAnnualFallback } from '@/lib/queries';
+import { PE_POLL_MS, reorderRows, watchlistPePoll, withAnnualFallback } from '@/lib/queries';
 
 const row = (ticker: string): Row => ({
   ticker,
@@ -121,5 +121,17 @@ describe('只有年度数据的公司', () => {
     const get = jest.fn(async (freq: 'quarterly' | 'annual') => ({ freq }));
     await expect(withAnnualFallback('quarterly', get)).resolves.toEqual({ freq: 'quarterly' });
     expect(get).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('新加的票 PE 在服务器上现算时轮询', () => {
+  test('有票在算就隔 PE_POLL_MS 重取，算完（或旧服务器没这个字段）就停', () => {
+    const w = list('AAA', 'NEW');
+    expect(watchlistPePoll(undefined)).toBe(false);
+    expect(watchlistPePoll(w)).toBe(false);
+    w.rows[1] = { ...w.rows[1], pe_pending: true };
+    expect(watchlistPePoll(w)).toBe(PE_POLL_MS);
+    w.rows[1] = { ...w.rows[1], pe_pending: false };
+    expect(watchlistPePoll(w)).toBe(false);
   });
 });

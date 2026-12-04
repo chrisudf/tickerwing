@@ -32,6 +32,9 @@ jobs:
     env:
       # 可选：仓库 Settings → Variables 里设 EXPO_PUBLIC_API_URL，登录页的服务器地址会预填
       EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL }}
+      # 只有可信的代码才拿得到签名密钥：推 build-* tag，或在 main 上手动 Run workflow。
+      # 别的分支手动跑、PR 构建都照旧用 debug 密钥（那些代码会在这个 job 里执行，可能把密钥带走）
+      SIGN: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/build-')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -53,6 +56,22 @@ jobs:
       - name: Expo prebuild
         run: npx expo prebuild --platform android --no-install --clean
 
+      # 正式密钥签名（keystore 在仓库 Secrets 里），只在上面 SIGN 为真时跑；这时没有密钥就直接失败
+      - name: Release signing
+        if: env.SIGN == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          TW_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          TW_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::仓库 Secrets 里没有 ANDROID_KEYSTORE_BASE64，不能出正式签名的包"
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          echo "TW_KEYSTORE_FILE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+          TW_KEYSTORE_FILE="$RUNNER_TEMP/release.p12" node scripts/release-signing.js
+
       # versionCode 用 run 号递增，新包能直接覆盖安装旧包
       - name: Set versionCode
         run: sed -i -E "s/versionCode [0-9]+/versionCode ${{ github.run_number }}/" android/app/build.gradle
@@ -60,7 +79,16 @@ jobs:
       # 只打真机 arm64 + 模拟器 x86_64，省一半时间
       - name: Gradle assembleRelease
         working-directory: android
+        env:
+          TW_KEYSTORE_PASSWORD: ${{ env.SIGN == 'true' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          TW_KEY_ALIAS: ${{ env.SIGN == 'true' && secrets.ANDROID_KEY_ALIAS || '' }}
         run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64
+
+      # 把签名证书的指纹打在日志里：和 README 里记的对得上，才是正式密钥签的
+      - name: Show signing certificate
+        run: |
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs android/app/build/outputs/apk/release/app-release.apk | grep -E "SHA-256|DN"
 
       - name: Rename APK
         id: apk

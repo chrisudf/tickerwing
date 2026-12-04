@@ -51,6 +51,8 @@ export type Row = {
   earnings: string | null;
   exdiv: string | null;
   pe: { ttm_pe: number | null; r10: number | null; fy2_pe: number | null; asof: string | null } | null;
+  /** 服务器正在后台现算这只票的 PE（刚加进名单、表里还没有）；旧服务器没有这个字段 */
+  pe_pending?: boolean;
 };
 
 export type Watchlist = { scan: ScanMeta | null; custom: boolean; rows: Row[] };
@@ -156,6 +158,8 @@ export type Feed = { scan: ScanMeta | null; items: FeedItem[] };
 export type Valuation = {
   asof?: string | null;
   missing?: string;
+  /** 服务器正在后台现算这只票的 PE；这时 missing 是「正在算…」 */
+  pending?: boolean;
   px_date?: string | null;
   ttm_pe?: number | null;
   ttm_clean?: boolean;

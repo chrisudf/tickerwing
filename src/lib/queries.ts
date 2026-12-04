@@ -57,9 +57,21 @@ export function useMe() {
   return useQuery({ queryKey: keys.me(s), queryFn: () => request<Me>(s, '/me') });
 }
 
+/** 有票的 PE 正在服务器上现算（刚加进名单）时，隔这么久重取一次，算完就显示。每只约 5–10 秒。 */
+export const PE_POLL_MS = 4_000;
+
+/** 名单里还有 PE 在算的票就继续轮询，没有就停。 */
+export function watchlistPePoll(data: Watchlist | undefined): number | false {
+  return data?.rows.some((r) => r.pe_pending) ? PE_POLL_MS : false;
+}
+
 export function useWatchlist() {
   const s = useAuthed();
-  return useQuery({ queryKey: keys.watchlist(s), queryFn: () => request<Watchlist>(s, '/me/watchlist') });
+  return useQuery({
+    queryKey: keys.watchlist(s),
+    queryFn: () => request<Watchlist>(s, '/me/watchlist'),
+    refetchInterval: (q) => watchlistPePoll(q.state.data),
+  });
 }
 
 /** 报价的查询键里带这个：持久化时跳过它（离线打开时不该把几天前的报价当成实时的）。 */
@@ -129,6 +141,7 @@ export function useCard(ticker: string) {
   return useQuery({
     queryKey: keys.card(s, ticker),
     queryFn: () => request<Card>(s, `/ticker/${encodeURIComponent(ticker)}`),
+    refetchInterval: (q) => (q.state.data?.valuation?.pending ? PE_POLL_MS : false),
   });
 }
 
