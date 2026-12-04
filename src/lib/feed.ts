@@ -17,7 +17,7 @@ export function groupByDate(items: FeedItem[]): { title: string; data: FeedItem[
  * 美东时间的今天（'YYYY-MM-DD'）。动态里的日期（财报、除息、申报）都是美东的日子，
  * 「明天 / 几天后」要按美东的今天数，不按扫描那天、也不按这台手机所在时区。
  */
-export function todayET(now: Date = new Date()): string {
+export function todayET(now: Date = new Date()): string | null {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'America/New_York',
@@ -29,9 +29,9 @@ export function todayET(now: Date = new Date()): string {
     const [y, m, d] = [get('year'), get('month'), get('day')];
     if (y && m && d) return `${y}-${m}-${d}`;
   } catch {
-    // 没有时区数据的环境：退回固定的 UTC−5（夏令时差一小时，只在半夜前后差一天）
+    // 没有时区数据：猜一个偏移会在夏令时出错，宁可不写相对日期
   }
-  return new Date(now.getTime() - 5 * 3_600_000).toISOString().slice(0, 10);
+  return null;
 }
 
 /**

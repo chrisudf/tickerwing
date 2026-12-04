@@ -1,4 +1,5 @@
-import { Link } from 'expo-router';
+import { Link, useIsFocused } from 'expo-router';
+import { useEffect, useState } from 'react';
 import { Pressable, RefreshControl, SectionList, StyleSheet, View } from 'react-native';
 
 import { TabScreen, useTabScreenPadding } from '@/components/screen';
@@ -31,13 +32,11 @@ export default function FeedScreen() {
   const theme = useTheme();
   const padding = useTabScreenPadding();
   const { data, error, isPending, isRefetching, refetch } = useFeed();
+  const today = useTodayET();
 
   if (isPending) return <Placeholder loading />;
   if (!data)
     return <Placeholder message={error?.message ?? '读取失败'} onRetry={() => void refetch()} />;
-
-  // 每次渲染（切回这一页、下拉刷新）重算，过了美东零点「明天」会变成「今天」
-  const today = todayET();
 
   return (
     <TabScreen>
@@ -74,6 +73,22 @@ export default function FeedScreen() {
       />
     </TabScreen>
   );
+}
+
+/**
+ * 美东的今天。切回这一页时重算；停在这一页时每分钟看一次，过了美东零点
+ * 「明天」才会跟着变成「今天」。
+ */
+function useTodayET(): string | null {
+  // 切回这一页时 useIsFocused 变了会重新渲染；停在这一页时靠这个计时器每分钟渲染一次
+  const focused = useIsFocused();
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!focused) return;
+    const id = setInterval(() => setTick((t) => t + 1), 60_000);
+    return () => clearInterval(id);
+  }, [focused]);
+  return todayET();
 }
 
 function FeedRow({ item }: { item: FeedItem }) {

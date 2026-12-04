@@ -37,7 +37,8 @@ const SESSION_LABEL = { pre: '盘前', regular: '盘中', post: '盘后', closed
  */
 function useLiveRow(card: CardData | undefined, ticker: string): LiveRow | null {
   const focused = useIsFocused();
-  const tickers = card?.row.in_scan ? [ticker] : [];
+  // 和自选页一样，没被扫描过的票也取实时价
+  const tickers = card ? [ticker] : [];
   const stream = useQuoteStream(tickers, focused);
   const quotes = useQuotes(tickers, focused && !stream.connected);
   const failed = !!quotes.error && !stream.connected;
@@ -131,7 +132,9 @@ function Quote({ card, row }: { card: CardData; row: LiveRow | CardData['row'] }
   const sv = stateView(row);
   const arrow = row.change_pct == null || row.change_pct === 0 ? '' : row.change_pct > 0 ? '▲ ' : '▼ ';
   const priceNote = !row.in_scan
-    ? '还没被扫描过，下一次扫描后才有价格和状态'
+    ? live
+      ? '实时价 · 还没被扫描过，下一次扫描后才有状态'
+      : '还没被扫描过，下一次扫描后才有价格和状态'
     : live
       ? `实时价 · 状态按 ${row.as_of ?? '最近一次'} 收盘`
       : `收盘价 ${row.as_of ?? '日期不明'}`;

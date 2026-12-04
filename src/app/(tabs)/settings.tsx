@@ -297,7 +297,9 @@ function NotifyCard() {
       <Divider />
       <T variant="small" color="textMuted">
         {switchesUseless
-          ? '现在没有能收推送的设备，下面的开关先不用设。'
+          ? notify.data?.server_enabled
+            ? '现在没有能收推送的设备，下面的开关先不用设。'
+            : '服务器开推送之前，下面的开关先不用设。'
           : `一份扫描最多推一条。下面的开关对这个账号的所有设备生效${
               notify.data ? `（已登记 ${notify.data.devices} 台）` : ''
             }。`}
