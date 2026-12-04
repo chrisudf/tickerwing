@@ -1,4 +1,4 @@
-import { Link, Stack, useCanGoBack, useLocalSearchParams, useRouter } from 'expo-router';
+import { Link, Stack, useCanGoBack, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Linking, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
@@ -19,9 +19,32 @@ import {
   signedPct,
   zoneRange,
 } from '@/lib/format';
-import { useCard, useOffering, useSaveZone } from '@/lib/queries';
+import { usableQuotes, withQuote, type LiveRow } from '@/lib/live';
+import { useCard, useOffering, useQuotes, useSaveZone } from '@/lib/queries';
+import { stateView } from '@/lib/state';
+import { useQuoteStream } from '@/lib/stream';
 
 const TIER_COLOR: Record<Tier, ThemeColor> = { urgent: 'urgent', important: 'warn', headline: 'textMuted' };
+
+/** 往下翻过头部（代码 + 现价那一块）以后，导航栏标题显示代码 */
+const TITLE_AFTER_Y = 64;
+
+const SESSION_LABEL = { pre: '盘前', regular: '盘中', post: '盘后', closed: '休市' } as const;
+
+/**
+ * 和自选页同一套实时报价：推送连着用推送，不然 15 秒轮询；都没有就用扫描里的收盘价。
+ * 这样从列表点进来，两边的现价、涨跌幅、价值区位置是同一个数。
+ */
+function useLiveRow(card: CardData | undefined, ticker: string): LiveRow | null {
+  const focused = useIsFocused();
+  // 和自选页一样，没被扫描过的票也取实时价
+  const tickers = card ? [ticker] : [];
+  const stream = useQuoteStream(tickers, focused);
+  const quotes = useQuotes(tickers, focused && !stream.connected);
+  const failed = !!quotes.error && !stream.connected;
+  const shown = usableQuotes(quotes.data, quotes.dataUpdatedAt, failed);
+  return card ? withQuote(card.row, shown?.[ticker]) : null;
+}
 
 export default function TickerScreen() {
   const { symbol } = useLocalSearchParams<{ symbol: string }>();
@@ -30,6 +53,9 @@ export default function TickerScreen() {
   const router = useRouter();
   const { data, error, isPending, isRefetching, refetch } = useCard(ticker);
 
+  const row = useLiveRow(data, ticker);
+  const [showTitle, setShowTitle] = useState(false);
+
   const close = () => router.replace('/');
   const canGoBack = useCanGoBack();
 
@@ -37,8 +63,8 @@ export default function TickerScreen() {
     <>
       <Stack.Screen
         options={{
-          // 代码已经在页面头部大字写着，导航栏不再重复
-          title: '',
+          // 页面头部大字写着代码，导航栏先不重复；往下翻、头部看不见了再显示
+          title: showTitle ? ticker : '',
           // 正常是从列表点进来的，系统自带返回；只有直接打开这个地址（通知、网页刷新）
           // 没有上一页可回时，才给一个「关闭」
           headerRight: canGoBack
@@ -64,11 +90,16 @@ export default function TickerScreen() {
           style={{ backgroundColor: theme.background }}
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
+          scrollEventThrottle={32}
+          onScroll={(e) => {
+            const past = e.nativeEvent.contentOffset.y > TITLE_AFTER_Y;
+            if (past !== showTitle) setShowTitle(past);
+          }}
           refreshControl={
             <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={theme.textSecondary} />
           }>
-          <Quote card={data} />
-          <ZoneCard card={data} />
+          <Quote card={data} row={row ?? data.row} />
+          <ZoneCard card={data} row={row ?? data.row} />
           <TechCard card={data} />
           <ValuationCard card={data} />
           <Link href={{ pathname: '/financials/[symbol]', params: { symbol: ticker } }} asChild>
@@ -94,10 +125,19 @@ export default function TickerScreen() {
   );
 }
 
-function Quote({ card }: { card: CardData }) {
-  const { row } = card;
+function Quote({ card, row }: { card: CardData; row: LiveRow | CardData['row'] }) {
   const name = prettyName(row.name);
+  const live = 'live' in row && row.live;
+  const ext = 'ext' in row ? row.ext : null;
+  const sv = stateView(row);
   const arrow = row.change_pct == null || row.change_pct === 0 ? '' : row.change_pct > 0 ? '▲ ' : '▼ ';
+  const priceNote = !row.in_scan
+    ? live
+      ? '实时价 · 还没被扫描过，下一次扫描后才有状态'
+      : '还没被扫描过，下一次扫描后才有价格和状态'
+    : live
+      ? `实时价 · 状态按 ${row.as_of ?? '最近一次'} 收盘`
+      : `收盘价 ${row.as_of ?? '日期不明'}`;
   return (
     <View style={styles.quote}>
       <View style={styles.quoteTop}>
@@ -118,16 +158,28 @@ function Quote({ card }: { card: CardData }) {
             {arrow}
             {signedPct(row.change_pct, 2)}
           </T>
+          {ext ? (
+            <T variant="caption" color="textMuted" style={styles.quoteChange}>
+              {SESSION_LABEL[ext.session]} {price(ext.price)}{' '}
+              <T variant="caption" color={changeColor(ext.change_pct)}>
+                {signedPct(ext.change_pct, 2)}
+              </T>
+            </T>
+          ) : null}
         </View>
       </View>
       <View style={styles.quoteMeta}>
-        <StateBadge state={row.state} label={row.state_label} />
+        <StateBadge state={row.state} label={sv.label} color={sv.color} />
         <T variant="meta" color="textMuted" style={styles.flex}>
-          {row.in_scan
-            ? `收盘价 ${row.as_of ?? '日期不明'}${row.state_since ? ` · 这个状态从 ${row.state_since} 起` : ''}`
-            : '还没被扫描过，下一次扫描后才有价格和状态'}
+          {priceNote}
+          {row.in_scan && row.state_since ? ` · 这个状态从 ${row.state_since} 起` : ''}
         </T>
       </View>
+      {sv.help ? (
+        <T variant="small" color="textSecondary">
+          {sv.help}
+        </T>
+      ) : null}
       {row.error ? (
         <T variant="small" color="warn">
           这次扫描这只票取数失败，下面的数可能不全或是旧的。
@@ -144,9 +196,9 @@ function Quote({ card }: { card: CardData }) {
   );
 }
 
-function ZoneCard({ card }: { card: CardData }) {
+function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
   const theme = useTheme();
-  const { row, default_zone: fallback } = card;
+  const { default_zone: fallback } = card;
   const zone = row.zone;
   const save = useSaveZone(card.ticker);
   const [editing, setEditing] = useState(false);

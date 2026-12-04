@@ -28,6 +28,7 @@ import {
   signedPct,
 } from '@/lib/format';
 import { tick, usableQuotes, withQuote, type LiveRow } from '@/lib/live';
+import { stateView } from '@/lib/state';
 import { useQuotes, useReorderWatchlist, useWatchlist } from '@/lib/queries';
 import { useQuoteStream, type StreamState } from '@/lib/stream';
 
@@ -226,6 +227,7 @@ function WatchRow({ row }: { row: LiveRow }) {
   else if (row.error) sub.push('这次扫描取数失败');
 
   const zoneLabel = row.zone_pos?.where === 'in' ? '区内' : (row.zone_pos?.label ?? '');
+  const sv = stateView(row);
 
   return (
     <Sortable.Touchable
@@ -267,9 +269,9 @@ function WatchRow({ row }: { row: LiveRow }) {
             </View>
           </View>
 
-          {row.state_label || row.zone ? (
+          {sv.label || row.zone ? (
             <View style={styles.rowMeta}>
-              <StateBadge state={row.state} label={row.state_label} />
+              <StateBadge state={row.state} label={sv.label} color={sv.color} />
               {row.zone ? (
                 <>
                   <View style={styles.zoneBar}>
