@@ -340,8 +340,19 @@ Jan '23 $0.17。查了 25 家，拆过股的 17 家都有这个问题。
 的时区算。这段时间里有事要推就先攒着，结束后合成一条推出来 —— 尾盘扫描落在布里斯班早上
 6–7 点，设到 07:30 就是起床后看一条。静音对这个账号的所有设备生效。
 
-推送在 Expo Go 里用不了，要打开发版，步骤在 [docs/上架前清单.md](docs/上架前清单.md) 第二节。
-通知内容（股票代码和事件标题）会经过 Expo 的服务器。
+推送在 Expo Go 里用不了，要装 APK（CI 打的包或本机 prebuild 出的包）。通知内容（股票代码和事件
+标题）会经过 Expo 的服务器。
+
+**安卓推送的配置**（12/05 接通；iOS 还没配，要 Apple 开发者账号和 APNs 密钥）：
+
+- Expo 项目：`app.json` 的 `owner` + `extra.eas.projectId`（`eas init --id …` 写的）。app 用它向 Expo 要推送 token。
+- Firebase 项目 `tickerwing`，安卓应用包名 `com.chrisudf.tickerwing`。Expo 经 FCM 把通知交给安卓手机。
+  - `google-services.json`：`app.json` 的 `android.googleServicesFile` 指向仓库根目录的这个文件，
+    **不进仓库**。CI 从 Secret `GOOGLE_SERVICES_JSON_BASE64` 写出来；本机 prebuild 前从 `.dev/` 复制一份到根目录。
+  - FCM V1 服务账号私钥：传在 Expo 账号的 Credentials 里，并绑到这个 app 的 FCM V1
+    （`eas credentials -p android` → Google Service Account → Push Notifications (FCM V1)）。
+    原件在 `.dev/`，不进仓库。
+- 服务器：环境变量 `MOBILE_PUSH=1` 才会发推送（见后端 `docs/mobile-api.md`）。
 
 ## 验证到哪一步
 
