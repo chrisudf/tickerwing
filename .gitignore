@@ -48,3 +48,6 @@ example
 # Python
 __pycache__/
 *.pyc
+
+# Firebase 安卓配置：CI 从 Secret GOOGLE_SERVICES_JSON_BASE64 写出来；本机从 .dev/ 复制
+/google-services.json

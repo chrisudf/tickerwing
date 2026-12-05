@@ -5,7 +5,7 @@ app 的名字是 TickerWing（2026-12-03 定的）；目录名和 `package.json`
 
 计划内的功能都写完了，后端和 scanner 的改动以 patch 形式放在这个目录里。验证到的程度：浏览器的
 网页版逐页点过；安卓模拟器里（Expo Go）点击、滚动、输入、拖动排序都实际操作过；iPhone 模拟器里
-每个页面都打开看过，拖动排序由作者试过；**真机没跑过，推送没收到过**。
+每个页面都打开看过，拖动排序由作者试过；安卓推送在模拟器里收到过（见「验证到哪一步」）；**真机没跑过**。
 接下来要你做的事在 [docs/上架前清单.md](docs/上架前清单.md)。
 
 ## 有什么
@@ -340,8 +340,19 @@ Jan '23 $0.17。查了 25 家，拆过股的 17 家都有这个问题。
 的时区算。这段时间里有事要推就先攒着，结束后合成一条推出来 —— 尾盘扫描落在布里斯班早上
 6–7 点，设到 07:30 就是起床后看一条。静音对这个账号的所有设备生效。
 
-推送在 Expo Go 里用不了，要打开发版，步骤在 [docs/上架前清单.md](docs/上架前清单.md) 第二节。
-通知内容（股票代码和事件标题）会经过 Expo 的服务器。
+推送在 Expo Go 里用不了，要装 APK（CI 打的包或本机 prebuild 出的包）。通知内容（股票代码和事件
+标题）会经过 Expo 的服务器。
+
+**安卓推送的配置**（12/05 接通；iOS 还没配，要 Apple 开发者账号和 APNs 密钥）：
+
+- Expo 项目：`app.json` 的 `owner` + `extra.eas.projectId`（`eas init --id …` 写的）。app 用它向 Expo 要推送 token。
+- Firebase 项目 `tickerwing`，安卓应用包名 `com.chrisudf.tickerwing`。Expo 经 FCM 把通知交给安卓手机。
+  - `google-services.json`：`app.json` 的 `android.googleServicesFile` 指向仓库根目录的这个文件，
+    **不进仓库**。CI 从 Secret `GOOGLE_SERVICES_JSON_BASE64` 写出来；本机 prebuild 前从 `.dev/` 复制一份到根目录。
+  - FCM V1 服务账号私钥：传在 Expo 账号的 Credentials 里，并绑到这个 app 的 FCM V1
+    （`eas credentials -p android` → Google Service Account → Push Notifications (FCM V1)）。
+    原件在 `.dev/`，不进仓库。
+- 服务器：环境变量 `MOBILE_PUSH=1` 才会发推送（见后端 `docs/mobile-api.md`）。
 
 ## 验证到哪一步
 
@@ -390,7 +401,7 @@ Jan '23 $0.17。查了 25 家，拆过股的 17 家都有这个问题。
   **iPhone 上那个紧凑按钮没看过**（在设置页下半屏，模拟器里滚不到）。
 - Expo 的 4 个补丁版本（expo 58.1.1 等）没升：这台电脑的 npm 设了「发布不到一天的包不装」，
   升级时被拦下，没有绕过。过一两天跑 `npx expo install --fix` 就行。
-- **推送没有在手机上收到过。** 要权限、拿 token、前台显示、点通知跳转这一半，一行都没在设备上跑过。
+- **安卓推送在模拟器里跑通过（12/05）**：CI 打的 APK（带 google-services.json）装进 Android 15 模拟器，连线上服务器登录临时账号 → 开启通知（弹系统权限框）→ 设备登记到服务器 → 经 Expo → FCM 发两条：app 在后台时收到，点开跳到个股页；进程被系统回收后收到，点开冷启动并跳到动态页。没验证的：真机、iOS、服务器轮询真的按扫描发出（线上 `MOBILE_PUSH` 还没开）；被「强行停止」的 app 收不到推送是安卓的规则，不是 bug。
 - 没连过线上服务器；Caddy 那处改动没在线上试过。
 - 界面上平时见不到的状态，用样本数据（`scripts/dev-api.sh sample`）在网页版里逐个看过，NVDA 那页另在
   iPhone 模拟器里看过：申报（三种轻重、长摘要、取不到）、内部人买入（多人、单人没有成交价）、PE 表
