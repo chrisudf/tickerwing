@@ -9,12 +9,15 @@ import { MaxContentWidth, Spacing, type ThemeColor } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { Card as CardData, FilingEvent, Tier } from '@/lib/api';
 import {
+  bandText,
   changeColor,
   fiscalLabel,
+  growthPct,
   pctRank,
   pe,
   prettyName,
   price,
+  revisionText,
   shortDate,
   signedPct,
   zoneRange,
@@ -369,6 +372,7 @@ function TechCard({ card }: { card: CardData }) {
 
 function ValuationCard({ card }: { card: CardData }) {
   const v = card.valuation;
+  const [more, setMore] = useState(false);
   // 三列的格子很窄：标签只放短的财年名，截止月份和「剔一次性」挪到下面的小字里
   const fy1 = fiscalLabel(v?.fy_labels?.[0]);
   const fy2 = fiscalLabel(v?.fy_labels?.[1]);
@@ -380,28 +384,86 @@ function ValuationCard({ card }: { card: CardData }) {
         <T color="textSecondary">还没有 PE 分位表。</T>
       ) : v.missing ? (
         <T color="textSecondary">{v.missing}</T>
-      ) : v.ttm_pe == null && !v.ttm_loss && v.fy1_pe == null && v.fy2_pe == null ? (
+      ) : v.ttm_pe == null && !v.ttm_loss && v.fy1_pe == null && v.fy2_pe == null && v.ps == null ? (
         // 表里有这只票，但一个数都算不出来（比如一直亏损、又没有一致预期）：说一句话，不摆六个横线
         <T color="textSecondary">
           这只票现在算不出 PE：过去四个季度没有正的盈利或历史数据不够，也没有分析师的盈利预期。
         </T>
       ) : (
         <>
+          {/* 亏损股（TTM 没有 PE）第一格换成 P/S，不然一行都是横线 */}
           <View style={styles.stats}>
-            <Stat label="TTM PE" value={v.ttm_loss ? '亏损' : pe(v.ttm_pe)} />
+            {v.ttm_pe == null && !v.ttm_loss && v.ps != null ? (
+              <Stat label="P/S" value={pe(v.ps)} />
+            ) : (
+              <Stat label="TTM PE" value={v.ttm_loss ? '亏损' : pe(v.ttm_pe)} />
+            )}
             <Stat label="10 年分位" value={pctRank(v.r10)} />
-            <Stat label="3 年分位" value={pctRank(v.r3)} />
+            <Stat label="近 3 年 P10/50/90" value={bandText(v.p3)} />
           </View>
           <View style={styles.stats}>
-            <Stat label={`${fy1?.short ?? '本财年'} PE`} value={pe(v.fy1_pe)} />
-            <Stat label={`${fy2?.short ?? '下财年'} PE`} value={pe(v.fy2_pe)} />
+            {v.ntm_pe !== undefined ? (
+              <Stat label="未来 12 个月 PE" value={pe(v.ntm_pe)} />
+            ) : (
+              // 旧服务器没有 NTM：还显示本财年
+              <Stat label={`${fy1?.short ?? '本财年'} PE`} value={pe(v.fy1_pe)} />
+            )}
             <Stat
-              label={`${fy2?.short ?? '下财年'} 区间`}
-              value={
-                v.fy2_lo != null && v.fy2_hi != null ? `${v.fy2_lo.toFixed(1)}–${v.fy2_hi.toFixed(1)}x` : '—'
-              }
+              label={`${fy2?.short ?? '下财年'} PE`}
+              value={pe(v.fy2_pe) + (v.fy2_down ? ' ↓' : '')}
+              color={v.fy2_down ? 'warn' : undefined}
+            />
+            <Stat
+              label="EPS 增速"
+              value={growthPct(v.growth)}
+              color={v.growth != null && v.growth < 0 ? 'down' : undefined}
             />
           </View>
+          {v.rev ? (
+            <View style={styles.stats}>
+              <Stat
+                label="下财年预期 30 天修正"
+                value={revisionText(v.rev)}
+                color={v.fy2_down ? 'warn' : undefined}
+              />
+            </View>
+          ) : null}
+          {v.fy2_down ? (
+            <T variant="small" color="warn">
+              下财年预期在被下修（下调家数多、一致预期下降）：下财年 PE 偏低，便宜得不实。
+            </T>
+          ) : null}
+          {v.hg_low ? (
+            <T variant="small" color="textSecondary">
+              盈利预期增长 {growthPct(v.growth)}，比股价涨得快：TTM 分位低主要是分母变大，不等于历史级别的便宜。
+            </T>
+          ) : null}
+          {more ? (
+            <View style={styles.stats}>
+              <Stat
+                label={`${fy2?.short ?? '下财年'} 区间`}
+                value={
+                  v.fy2_lo != null && v.fy2_hi != null ? `${v.fy2_lo.toFixed(1)}–${v.fy2_hi.toFixed(1)}x` : '—'
+                }
+              />
+              <Stat label="5 年分位" value={pctRank(v.r5)} />
+              <Stat
+                label="P/S"
+                value={v.ps == null ? '—' : `${pe(v.ps)}${v.ps_r10 != null ? ` ${pctRank(v.ps_r10)}` : ''}`}
+              />
+            </View>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: more }}
+            accessibilityLabel={more ? '收起更多估值' : '展开更多估值'}
+            onPress={() => setMore(!more)}
+            hitSlop={8}
+            style={styles.notesToggle}>
+            <T variant="small" color="accent">
+              {more ? '收起' : '更多：下财年区间、5 年分位、P/S'}
+            </T>
+          </Pressable>
           <T variant="small" color="textMuted">
             PE 表 {v.asof ?? '日期不明'}
             {v.px_date ? ` · 股价 ${v.px_date}` : ''}
@@ -409,7 +471,7 @@ function ValuationCard({ card }: { card: CardData }) {
           </T>
           {v.ttm_clean ? (
             <T variant="small" color="textSecondary">
-              TTM PE 和两个分位是剔掉一次性项目以后的{v.ttm_loss ? '；剔掉以后是亏损，所以没有分位' : ''}。
+              TTM PE 和分位是剔掉一次性项目以后的{v.ttm_loss ? '；剔掉以后是亏损，所以没有分位' : ''}。
             </T>
           ) : null}
           <Notes key={card.ticker} notes={v.notes ?? []} />

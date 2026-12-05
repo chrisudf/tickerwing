@@ -219,7 +219,12 @@ function WatchRow({ row }: { row: LiveRow }) {
   }));
 
   const sub: string[] = [];
-  if (row.pe?.ttm_pe != null)
+  // 未来 12 个月 PE 能横比（各家财年截止月份不同）；旧服务器没有就退回 TTM
+  if (row.pe?.ntm_pe != null)
+    sub.push(
+      `前瞻 PE ${row.pe.ntm_pe.toFixed(1)}x${row.pe.fy2_down ? '↓' : ''} · 10 年 ${pctRank(row.pe.r10)}`,
+    );
+  else if (row.pe?.ttm_pe != null)
     sub.push(`PE ${row.pe.ttm_pe.toFixed(1)}x · 10 年 ${pctRank(row.pe.r10)}`);
   else if (row.pe_pending) sub.push('PE 计算中…');
   if (row.earnings) sub.push(`财报 ${shortDate(row.earnings)}`);
