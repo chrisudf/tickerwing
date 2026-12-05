@@ -1,7 +1,10 @@
 import { describe, expect, test } from '@jest/globals';
 
 import {
+  bandText,
   changeColor,
+  growthPct,
+  revisionText,
   cleanTicker,
   dateToTime,
   daysBetween,
@@ -180,5 +183,24 @@ describe('静音时段的时刻', () => {
     for (const bad of ['24:00', '7:30', '12:60', 'abcd', '', null, undefined]) {
       expect(timeToDate(bad)).toBeNull();
     }
+  });
+});
+
+describe('PE 新字段的格式', () => {
+  test('EPS 增速带符号，负数用 U+2212', () => {
+    expect(growthPct(0.7196)).toBe('+72%');
+    expect(growthPct(-0.17)).toBe('−17%');
+    expect(growthPct(null)).toBe('—');
+  });
+  test('近 3 年带取整', () => {
+    expect(bandText({ '10': 33.04, '50': 48.7, '90': 69.7 })).toBe('33/49/70x');
+    expect(bandText(null)).toBe('—');
+    expect(bandText({ '10': 1, '50': null, '90': 3 })).toBe('—');
+  });
+  test('30 天修正和网页同口径', () => {
+    expect(revisionText({ up30: 38, down30: 3, eps: 16.6, eps_30d: 15.91 })).toBe('↑38/↓3 · +4.3%');
+    expect(revisionText({ up30: 6, down30: 5, eps: -0.07, eps_30d: -0.09 })).toBe('↑6/↓5 · −0.09→−0.07');
+    expect(revisionText({ up30: 8, down30: 11, eps: 15.2, eps_30d: 15.22 })).toBe('↑8/↓11 · −0.1%');
+    expect(revisionText({ err: 'x' })).toBe('—');
   });
 });

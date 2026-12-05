@@ -50,7 +50,16 @@ export type Row = {
   below_floor: boolean;
   earnings: string | null;
   exdiv: string | null;
-  pe: { ttm_pe: number | null; r10: number | null; fy2_pe: number | null; asof: string | null } | null;
+  pe: {
+    ttm_pe: number | null;
+    r10: number | null;
+    fy2_pe: number | null;
+    /** 未来 12 个月 PE；旧服务器没有 */
+    ntm_pe?: number | null;
+    /** 下财年预期在被下修（家数和幅度都朝下）；旧服务器没有 */
+    fy2_down?: boolean;
+    asof: string | null;
+  } | null;
   /** 服务器正在后台现算这只票的 PE（刚加进名单、表里还没有）；旧服务器没有这个字段 */
   pe_pending?: boolean;
 };
@@ -165,8 +174,24 @@ export type Valuation = {
   ttm_clean?: boolean;
   ttm_loss?: boolean;
   r10?: number | null;
+  r5?: number | null;
   r3?: number | null;
+  /** 近 3 年 PE 的 P10 / P50 / P90（倍数） */
+  p3?: { '10'?: number | null; '50'?: number | null; '90'?: number | null } | null;
   fy1_pe?: number | null;
+  /** 未来 12 个月 PE：本财年 / 下财年按剩余月份加权 */
+  ntm_pe?: number | null;
+  /** EPS 增速 = 下财年 ÷ 本财年 − 1 */
+  growth?: number | null;
+  fy1_suspect?: boolean;
+  fy2_down?: boolean;
+  /** 增速高、TTM 分位低：分位低来自盈利涨得快，不是历史级别的便宜 */
+  hg_low?: boolean;
+  /** 市销率（市值 ÷ TTM 营收）及其 10 年分位 */
+  ps?: number | null;
+  ps_r10?: number | null;
+  /** 下财年 30 天修正 */
+  rev?: { up30?: number | null; down30?: number | null; eps?: number | null; eps_30d?: number | null; err?: string } | null;
   fy2_pe?: number | null;
   fy2_lo?: number | null;
   fy2_hi?: number | null;

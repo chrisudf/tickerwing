@@ -17,6 +17,38 @@ export function pe(v: number | null | undefined): string {
   return v == null ? DASH : `${v.toFixed(1)}x`;
 }
 
+/** EPS 增速：+72% / −17%（减号用 U+2212，和网页一致）。 */
+export function growthPct(v: number | null | undefined): string {
+  if (v == null) return DASH;
+  const n = Math.round(v * 100);
+  return `${n >= 0 ? '+' : '−'}${Math.abs(n)}%`;
+}
+
+/** 近 3 年 PE 的 P10 / P50 / P90：「33/49/70x」。 */
+export function bandText(p3: { '10'?: number | null; '50'?: number | null; '90'?: number | null } | null | undefined): string {
+  if (!p3 || p3['10'] == null || p3['50'] == null || p3['90'] == null) return DASH;
+  return `${Math.round(p3['10'])}/${Math.round(p3['50'])}/${Math.round(p3['90'])}x`;
+}
+
+/**
+ * 下财年 30 天修正，和网页 revText 同口径：↑上调/↓下调家数 · 一致预期较 30 天前
+ * （两头为正报百分比，亏损 / 穿零报绝对值 a→b）。
+ */
+export function revisionText(
+  rv: { up30?: number | null; down30?: number | null; eps?: number | null; eps_30d?: number | null; err?: string } | null | undefined,
+): string {
+  if (!rv || rv.err || rv.up30 == null || rv.down30 == null) return DASH;
+  const s = `↑${rv.up30}/↓${rv.down30}`;
+  const cur = rv.eps;
+  const ago = rv.eps_30d;
+  if (cur == null || ago == null) return s;
+  const chg =
+    cur > 0 && ago > 0
+      ? `${cur >= ago ? '+' : ''}${((cur / ago - 1) * 100).toFixed(1)}%`
+      : `${ago.toFixed(2)}→${cur.toFixed(2)}`;
+  return `${s} · ${chg.replace(/-/g, '−')}`;
+}
+
 /** 分位：和网页端 watchlist 页同一种写法（P35）。 */
 export function pctRank(v: number | null | undefined): string {
   return v == null ? DASH : `P${Math.round(v)}`;
