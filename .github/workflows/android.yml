@@ -92,16 +92,23 @@ jobs:
 
       # 推送（FCM）要的 google-services.json：app.json 的 android.googleServicesFile 指向它，
       # prebuild 时复制进 android/app。文件不进公开仓库，放在 Secret GOOGLE_SERVICES_JSON_BASE64。
-      # 里面只有 Firebase 项目号和客户端 key（本来就会打进 APK），PR 构建也给；没有就直接失败
+      # 里面只有 Firebase 项目号和客户端 key（本来就会打进 APK），本仓库的 PR 构建也给。
+      # fork 来的 PR 拿不到 Secret：去掉 app.json 里这一项照常打包（包里没有推送），只为确认打得出来；
+      # 别的情况没有 Secret 就直接失败，免得出一个收不到推送的正式包
       - name: Firebase config
         env:
           GS_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}
         run: |
-          if [ -z "$GS_B64" ]; then
+          if [ -n "$GS_B64" ]; then
+            echo "$GS_B64" | base64 -d > google-services.json
+          elif [ "$FROM_FORK" = true ]; then
+            echo "::warning::fork 的 PR 拿不到 GOOGLE_SERVICES_JSON_BASE64，这次打的包不带推送"
+            node -e "const f='app.json',j=JSON.parse(require('fs').readFileSync(f));delete j.expo.android.googleServicesFile;require('fs').writeFileSync(f,JSON.stringify(j,null,2))"
+          else
             echo "::error::仓库 Secrets 里没有 GOOGLE_SERVICES_JSON_BASE64，安卓推送配置不全，不能出包"
             exit 1
           fi
-          echo "$GS_B64" | base64 -d > google-services.json
 
       # android/ 不进仓库，每次由 app.json 生成
       - name: Expo prebuild
