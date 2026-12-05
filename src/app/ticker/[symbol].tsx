@@ -391,9 +391,9 @@ function ValuationCard({ card }: { card: CardData }) {
         </T>
       ) : (
         <>
-          {/* 亏损股（TTM 没有 PE）第一格换成 P/S，不然一行都是横线 */}
+          {/* 亏损股（TTM 没有 PE，含剔掉一次性项目后转亏的）第一格换成 P/S，不然一行都是横线 */}
           <View style={styles.stats}>
-            {v.ttm_pe == null && !v.ttm_loss && v.ps != null ? (
+            {v.ttm_pe == null && v.ps != null ? (
               <Stat label="P/S" value={pe(v.ps)} />
             ) : (
               <Stat label="TTM PE" value={v.ttm_loss ? '亏损' : pe(v.ttm_pe)} />
@@ -402,10 +402,10 @@ function ValuationCard({ card }: { card: CardData }) {
             <Stat label="近 3 年 P10/50/90" value={bandText(v.p3)} />
           </View>
           <View style={styles.stats}>
-            {v.ntm_pe !== undefined ? (
+            {v.ntm_pe != null || v.fy1_pe == null ? (
               <Stat label="未来 12 个月 PE" value={pe(v.ntm_pe)} />
             ) : (
-              // 旧服务器没有 NTM：还显示本财年
+              // 旧服务器没有 NTM（或这只票算不出 NTM）：还显示本财年
               <Stat label={`${fy1?.short ?? '本财年'} PE`} value={pe(v.fy1_pe)} />
             )}
             <Stat

@@ -198,9 +198,9 @@ describe('PE 新字段的格式', () => {
     expect(bandText({ '10': 1, '50': null, '90': 3 })).toBe('—');
   });
   test('30 天修正和网页同口径', () => {
-    expect(revisionText({ up30: 38, down30: 3, eps: 16.6, eps_30d: 15.91 })).toBe('↑38 / ↓3 · +4.3%');
-    expect(revisionText({ up30: 6, down30: 5, eps: -0.07, eps_30d: -0.09 })).toBe('↑6 / ↓5 · −0.09→−0.07');
-    expect(revisionText({ up30: 8, down30: 11, eps: 15.2, eps_30d: 15.22 })).toBe('↑8 / ↓11 · −0.1%');
+    expect(revisionText({ up30: 38, down30: 3, eps: 16.6, eps_30d: 15.91 })).toBe('↑38/↓3 · +4.3%');
+    expect(revisionText({ up30: 6, down30: 5, eps: -0.07, eps_30d: -0.09 })).toBe('↑6/↓5 · −0.09→−0.07');
+    expect(revisionText({ up30: 8, down30: 11, eps: 15.2, eps_30d: 15.22 })).toBe('↑8/↓11 · −0.1%');
     expect(revisionText({ err: 'x' })).toBe('—');
   });
 });

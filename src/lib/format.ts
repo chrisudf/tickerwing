@@ -38,7 +38,7 @@ export function revisionText(
   rv: { up30?: number | null; down30?: number | null; eps?: number | null; eps_30d?: number | null; err?: string } | null | undefined,
 ): string {
   if (!rv || rv.err || rv.up30 == null || rv.down30 == null) return DASH;
-  const s = `↑${rv.up30} / ↓${rv.down30}`;
+  const s = `↑${rv.up30}/↓${rv.down30}`;
   const cur = rv.eps;
   const ago = rv.eps_30d;
   if (cur == null || ago == null) return s;
