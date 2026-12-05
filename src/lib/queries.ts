@@ -12,6 +12,7 @@ import {
   type ResetCode,
   SLOW_TIMEOUT_MS,
   type Card,
+  type ChartRange,
   type Company,
   type Feed,
   type Financials,
@@ -21,6 +22,7 @@ import {
   type Notify,
   type NotifyChanges,
   type Offering,
+  type PriceChart,
   type Quote,
   type Quotes,
   type Segments,
@@ -46,6 +48,7 @@ const keys = {
   segments: (s: Session, ticker: string, freq: Freq) => [s.serverUrl, 'segments', ticker, freq] as const,
   insider: (s: Session, ticker: string) => [s.serverUrl, 'insider', ticker] as const,
   offering: (s: Session, ticker: string) => [s.serverUrl, 'offering', ticker] as const,
+  chart: (s: Session, ticker: string, range: ChartRange) => [s.serverUrl, 'chart', ticker, range] as const,
   thisDevice: (s: Session) => [s.serverUrl, 'this-device'] as const,
   adminInvites: (s: Session) => [s.serverUrl, 'admin', 'invites'] as const,
   adminUsers: (s: Session) => [s.serverUrl, 'admin', 'users'] as const,
@@ -128,6 +131,21 @@ export function useQuotes(tickers: string[], active: boolean) {
         : q.state.data
           ? QUOTE_IDLE_MS
           : QUOTE_POLL_MS,
+  });
+}
+
+// 日线一天只变一次，服务器也缓存半小时
+const CHART_STALE_MS = 30 * 60 * 1000;
+
+/** 个股页的价格走势。切区间时先显示上一份，新的回来再换。 */
+export function usePriceChart(ticker: string, range: ChartRange) {
+  const s = useAuthed();
+  return useQuery({
+    queryKey: keys.chart(s, ticker, range),
+    queryFn: () => request<PriceChart>(s, `/chart/${encodeURIComponent(ticker)}?range=${range}`),
+    staleTime: CHART_STALE_MS,
+    // 只有同一只票才拿上一份占位，换票时不能显示别的票的走势
+    placeholderData: (prev) => (prev?.ticker.toUpperCase() === ticker.toUpperCase() ? prev : undefined),
   });
 }
 

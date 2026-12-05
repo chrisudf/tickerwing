@@ -258,3 +258,180 @@ export function buildOption({ mode, labels, series, unit, kind }: BuildArgs): Ch
     ),
   };
 }
+
+// ---------------------------------------------------------------------------
+// 价格走势
+// ---------------------------------------------------------------------------
+
+export type PriceChartData = {
+  dates: string[];
+  close: number[];
+  sma20: (number | null)[];
+  sma200: (number | null)[];
+};
+
+/** 价值区离走势多远以内，才把纵轴撑开把它画进来；再远就只在下面写一句「在图外」 */
+const ZONE_REACH = 0.35;
+
+/** 走势图的三条线：顺序就是调色板顺序，卡片下面的图例也按这个取色 */
+export const PRICE_LINES = [
+  { key: 'close', label: '收盘', slot: 0 },
+  { key: 'sma20', label: '20 日线', slot: 1 },
+  { key: 'sma200', label: '200 日线', slot: 2 },
+] as const;
+
+/**
+ * 纵轴范围：三条线的最高最低，价值区离得不远时也包进来。
+ * zoneShown = false 表示价值区离得太远，没画。
+ */
+export function priceExtent(
+  data: PriceChartData,
+  zone: { lo: number; hi: number } | null,
+): { min: number; max: number; step: number; zoneShown: boolean } {
+  const all = [...data.close, ...data.sma20, ...data.sma200].filter((v): v is number => v != null);
+  let min = Math.min(...all);
+  let max = Math.max(...all);
+  let zoneShown = false;
+  if (zone && all.length) {
+    const near = zone.hi >= min * (1 - ZONE_REACH) && zone.lo <= max * (1 + ZONE_REACH);
+    if (near) {
+      min = Math.min(min, zone.lo);
+      max = Math.max(max, zone.hi);
+      zoneShown = true;
+    }
+  }
+  // 刻度取整：步长是 1 / 2 / 2.5 / 5 × 10^k，上下沿对齐到步长，大约 4 格
+  const step = niceStep((max - min || max * 0.1 || 1) / 4);
+  return {
+    min: Math.max(0, Math.floor(min / step) * step),
+    max: Math.ceil(max / step) * step,
+    step,
+    zoneShown,
+  };
+}
+
+export function niceStep(raw: number): number {
+  const p = 10 ** Math.floor(Math.log10(raw));
+  const f = raw / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+
+/** 区间涨跌、最高、最低（按收盘）。 */
+export function priceSummary(close: number[]): { changePct: number; high: number; low: number } | null {
+  if (close.length < 2) return null;
+  return {
+    changePct: (close[close.length - 1] / close[0] - 1) * 100,
+    high: Math.max(...close),
+    low: Math.min(...close),
+  };
+}
+
+const ZONE_ID = 'zone-';
+
+/**
+ * 价值区横带：两条看不见的线叠起来（下沿 + 区间高度），只给上面那条填色。
+ * 用普通折线的面积画，不用 markArea：不用再注册一个组件，测试里也能直接看到数据。
+ */
+function zoneBand(zone: { lo: number; hi: number }, n: number, color: string) {
+  const flat = (v: number) => Array.from({ length: n }, () => v);
+  // symbol 'none'：点按时这两条线上也不冒圆点
+  const hidden = { symbol: 'none', silent: true, lineStyle: { width: 0 }, emphasis: { disabled: true } };
+  return [
+    { ...hidden, id: `${ZONE_ID}lo`, name: '价值区', type: 'line', stack: ZONE_ID, data: flat(zone.lo) },
+    {
+      ...hidden,
+      id: `${ZONE_ID}band`,
+      name: '价值区',
+      type: 'line',
+      stack: ZONE_ID,
+      data: flat(zone.hi - zone.lo),
+      areaStyle: { color: withAlpha(color, 0.18), origin: 'start' },
+    },
+  ];
+}
+
+/** '#eda100' + 0.18 -> 'rgba(237,161,0,0.18)' */
+export function withAlpha(hex: string, alpha: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+}
+
+/** 刻度按步长定小数位：整数步长不带小数 */
+/** 纵轴刻度：小数位跟着步长走（2.5 → 1 位，0.25 → 2 位），标签和网格线对得上。 */
+export function priceTick(v: number, step: number): string {
+  const frac = String(Number(step.toPrecision(6))).split('.')[1] ?? '';
+  return v.toFixed(Math.min(frac.length, 6));
+}
+
+/** 横轴标签：一年以内写月-日，五年写年-月。 */
+function dateTick(d: string, long: boolean): string {
+  return long ? d.slice(0, 7) : d.slice(5, 10);
+}
+
+export function buildPriceChart(
+  mode: Mode,
+  data: PriceChartData,
+  zone: { lo: number; hi: number } | null,
+  long: boolean,
+): ChartOption {
+  const ink = INK[mode];
+  const { min, max, step, zoneShown } = priceExtent(data, zone);
+  const zoneColor = seriesColor(mode, 3);
+  const line = (key: 'close' | 'sma20' | 'sma200', slot: number, name: string, width: number) => ({
+    name,
+    type: 'line',
+    data: data[key],
+    connectNulls: false,
+    showSymbol: false,
+    lineStyle: { width, color: seriesColor(mode, slot), type: key === 'close' ? 'solid' : 'dashed' },
+    itemStyle: { color: seriesColor(mode, slot) },
+    emphasis: { disabled: true },
+  });
+  return {
+    animation: false,
+    textStyle: { color: ink.secondary },
+    grid: { left: 4, right: 8, top: 8, bottom: 4, containLabel: true },
+    tooltip: {
+      trigger: 'axis',
+      renderMode: 'richText',
+      confine: true,
+      axisPointer: { type: 'line', lineStyle: { color: ink.axis } },
+      backgroundColor: ink.surface,
+      borderColor: ink.axis,
+      borderWidth: 1,
+      padding: [6, 10],
+      textStyle: { color: ink.primary, fontSize: 12, lineHeight: 18 },
+      formatter: (params: any) => {
+        const rows = (Array.isArray(params) ? params : [params]).filter(
+          (p) => p.value != null && !String(p.seriesId).startsWith(ZONE_ID),
+        );
+        if (!rows.length) return '';
+        const lines = rows.map((p) => `${p.marker}${Number(p.value).toFixed(2)}  ${p.seriesName}`);
+        return [rows[0].axisValueLabel ?? rows[0].name, ...lines].join('\n');
+      },
+    },
+    xAxis: {
+      type: 'category',
+      data: data.dates,
+      boundaryGap: false,
+      axisTick: { show: false },
+      axisLine: { lineStyle: { color: ink.axis } },
+      axisLabel: { color: ink.muted, fontSize: 11, hideOverlap: true, formatter: (d: string) => dateTick(d, long) },
+    },
+    yAxis: {
+      type: 'value',
+      min,
+      max,
+      interval: step,
+      position: 'right',
+      axisLabel: { color: ink.muted, fontSize: 11, formatter: (v: number) => priceTick(v, step) },
+      splitLine: { lineStyle: { color: ink.grid, width: 1, type: 'solid' } },
+    },
+    series: [
+      ...(zoneShown && zone ? zoneBand(zone, data.dates.length, zoneColor) : []),
+      line('sma200', 2, '200 日线', 1.5),
+      line('sma20', 1, '20 日线', 1.5),
+      line('close', 0, '收盘', 2),
+    ],
+  };
+}

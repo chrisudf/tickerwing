@@ -2,6 +2,7 @@ import { Link, Stack, useCanGoBack, useIsFocused, useLocalSearchParams, useRoute
 import { useState } from 'react';
 import { Linking, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
+import { PriceChartCard } from '@/components/price-chart';
 import { TickerIcon } from '@/components/ticker-icon';
 import { Button, Card, Divider, Placeholder, SectionTitle, StateBadge, T } from '@/components/ui';
 import { ZoneBar } from '@/components/zone-bar';
@@ -99,6 +100,7 @@ export default function TickerScreen() {
             <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={theme.textSecondary} />
           }>
           <Quote card={data} row={row ?? data.row} />
+          <PriceChartCard ticker={ticker} zone={data.row.zone} />
           <ZoneCard card={data} row={row ?? data.row} />
           <TechCard card={data} />
           <ValuationCard card={data} />
