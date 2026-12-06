@@ -9,13 +9,17 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# 这个 job 会跑 PR 里的代码（npm ci、jest），只给读权限
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -29,3 +33,8 @@ jobs:
         run: npm run lint
       - name: Test
         run: npx jest --ci
+      # 运行时依赖里有没有已知的高危漏洞。只提醒、不拦合并：漏洞多半在传递依赖里，
+      # 要等上游（Expo / React Native）出补丁版本，拦住了自己也修不了
+      - name: Audit
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
