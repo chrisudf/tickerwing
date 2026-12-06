@@ -3,9 +3,10 @@
  */
 import type { AdminInvite } from '@/lib/api';
 
-/** 邀请码现在的状态：未用（几号到期）/ 已用（谁）/ 已过期 */
+/** 邀请码现在的状态：未用（永久 / 几号到期）/ 已用（谁）/ 已过期 */
 export function inviteState(inv: AdminInvite, nowSec: number): { label: string; open: boolean } {
   if (inv.used_by) return { label: `已用 · ${inv.used_by}`, open: false };
+  if (inv.permanent) return { label: '未用 · 永久有效', open: true };
   if (nowSec > inv.expires) return { label: '已过期', open: false };
   return { label: `未用 · ${shortDate(inv.expires)} 到期`, open: true };
 }
@@ -32,10 +33,10 @@ export function groupCode(code: string): string {
 }
 
 /** 发给对方的话：邀请码 */
-export function inviteMessage(code: string, serverUrl: string, days: number): string {
+export function inviteMessage(code: string, serverUrl: string, days: number, permanent = false): string {
   return (
     `TickerWing 邀请码：${code}\n` +
-    `${days} 天内有效，只能用一次。打开 app 选「注册」，服务器地址填 ${serverUrl}，` +
+    `${permanent ? '长期有效' : `${days} 天内有效`}，只能用一次。打开 app 选「注册」，服务器地址填 ${serverUrl}，` +
     `再填这个邀请码，用户名和密码自己设。`
   );
 }

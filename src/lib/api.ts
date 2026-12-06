@@ -105,6 +105,8 @@ export type AdminInvite = {
   id: string;
   note: string;
   created: number;
+  /** 永久码：不过期，但仍然只能注册一个账号。老服务器没有这个字段 */
+  permanent?: boolean;
   expires: number;
   used_by: string | null;
   used_at: number | null;
@@ -429,7 +431,7 @@ export async function fetchAuthConfig(serverUrl: string): Promise<AuthConfig> {
 export async function request<T>(
   session: Session,
   path: string,
-  init?: { method?: 'GET' | 'PUT' | 'POST' | 'DELETE'; body?: unknown; timeoutMs?: number },
+  init?: { method?: 'GET' | 'PUT' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown; timeoutMs?: number },
 ): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), init?.timeoutMs ?? TIMEOUT_MS);

@@ -450,9 +450,23 @@ export function useCreateInvite() {
   const s = useAuthed();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (note: string) =>
-      request<AdminInvite>(s, '/admin/invites', { method: 'POST', body: { note } }),
+    mutationFn: ({ note, permanent }: { note: string; permanent: boolean }) =>
+      request<AdminInvite>(s, '/admin/invites', { method: 'POST', body: { note, permanent } }),
     onSuccess: () => qc.invalidateQueries({ queryKey: keys.adminInvites(s) }),
+  });
+}
+
+/** 没用过的码在「永久」和「按天过期」之间切换（改回时仍从生成那天算） */
+export function useSetInvitePermanent() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, permanent }: { id: string; permanent: boolean }) =>
+      request<AdminInvite>(s, `/admin/invites/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: { permanent },
+      }),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.adminInvites(s) }),
   });
 }
 

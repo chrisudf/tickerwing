@@ -22,6 +22,15 @@ describe('管理页', () => {
     expect(inviteState(inv({ expires: NOW - 1 }), NOW)).toEqual({ label: '已过期', open: false });
   });
 
+  test('永久码：不显示到期日，也不会被当成过期；用过的照样是已用', () => {
+    expect(inviteState(inv({ permanent: true, expires: 4102444800 }), NOW)).toEqual({ label: '未用 · 永久有效', open: true });
+    expect(inviteState(inv({ permanent: true, expires: NOW - 1 }), NOW)).toMatchObject({ open: true });
+    expect(inviteState(inv({ permanent: true, used_by: 'mom', used_at: NOW }), NOW)).toEqual({
+      label: '已用 · mom',
+      open: false,
+    });
+  });
+
   test('最近活跃的说法', () => {
     expect(ago(null, NOW)).toBe('从没登录');
     expect(ago(NOW - 60, NOW)).toBe('一小时内');
@@ -41,6 +50,9 @@ describe('管理页', () => {
     expect(m).toContain('Xy_9-abc');
     expect(m).toContain('https://example.com');
     expect(m).toContain('30 天');
+    const p = inviteMessage('Xy_9-abc', 'https://example.com', 30, true);
+    expect(p).toContain('长期有效');
+    expect(p).not.toContain('30 天');
     const r = resetMessage('ABCD2345', 'mom', 15);
     expect(r).toContain('ABCD-2345');
     expect(r).toContain('用户名填 mom');

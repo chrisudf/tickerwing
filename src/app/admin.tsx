@@ -5,6 +5,7 @@ import {
   ScrollView,
   Share,
   StyleSheet,
+  Switch,
   View,
   type ScrollViewInstance,
 } from 'react-native';
@@ -22,6 +23,7 @@ import {
   useMe,
   useResetCode,
   useRevokeInvite,
+  useSetInvitePermanent,
   useSignOutUser,
 } from '@/lib/queries';
 import { useSession } from '@/lib/session';
@@ -85,7 +87,9 @@ function InvitesCard() {
   const invites = useAdminInvites();
   const create = useCreateInvite();
   const revoke = useRevokeInvite();
+  const setPermanent = useSetInvitePermanent();
   const [note, setNote] = useState('');
+  const [permanent, setPermanentNew] = useState(false);
   const [fresh, setFresh] = useState<AdminInvite | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const days = invites.data?.days ?? 30;
@@ -94,7 +98,7 @@ function InvitesCard() {
     <Card>
       <SectionTitle>邀请码</SectionTitle>
       <T variant="small" color="textMuted">
-        一个码只能注册一个账号，{days} 天内有效。备注只有你看得到，写给谁的就行。
+        一个码只能注册一个账号，默认 {days} 天内有效；打开「永久有效」就不会过期。备注只有你看得到，写给谁的就行。
       </T>
       <KeyboardTextInput
         style={[styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.border }]}
@@ -105,28 +109,47 @@ function InvitesCard() {
         maxLength={60}
         accessibilityLabel="邀请码备注"
       />
+      <View style={styles.row}>
+        <View style={styles.rowText}>
+          <T>永久有效</T>
+          <T variant="small" color="textMuted">
+            不过期，但仍然只能注册一个账号
+          </T>
+        </View>
+        <Switch
+          accessibilityLabel="永久有效"
+          value={permanent}
+          onValueChange={setPermanentNew}
+          trackColor={{ true: theme.accent, false: theme.backgroundSelected }}
+        />
+      </View>
       {create.error ? <T color="down">{create.error.message}</T> : null}
       <Button
         title="生成邀请码"
         busy={create.isPending}
         onPress={() =>
-          create.mutate(note, {
-            onSuccess: (inv) => {
-              setFresh(inv);
-              setNote('');
+          create.mutate(
+            { note, permanent },
+            {
+              onSuccess: (inv) => {
+                setFresh(inv);
+                setNote('');
+                setPermanentNew(false);
+              },
             },
-          })
+          )
         }
       />
       {fresh?.code ? (
         <OneTimeCode
           code={fresh.code}
-          message={inviteMessage(fresh.code, session?.serverUrl ?? '', days)}
+          message={inviteMessage(fresh.code, session?.serverUrl ?? '', days, !!fresh.permanent)}
           hint="只显示这一次，离开这页就看不到了。分享出去，或长按复制。"
         />
       ) : null}
 
       {invites.error ? <T color="down">{invites.error.message}</T> : null}
+      {setPermanent.error ? <T color="down">{setPermanent.error.message}</T> : null}
       {invites.data?.invites.map((inv) => {
         const st = inviteState(inv, now());
         return (
@@ -139,6 +162,16 @@ function InvitesCard() {
                   {st.label}
                 </T>
               </View>
+              {st.open && confirming !== inv.id && inv.permanent !== undefined ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={inv.permanent ? `邀请码 ${inv.note} 改成 ${days} 天` : `邀请码 ${inv.note} 改成永久`}
+                  hitSlop={8}
+                  disabled={setPermanent.isPending}
+                  onPress={() => setPermanent.mutate({ id: inv.id, permanent: !inv.permanent })}>
+                  <T color="accent">{inv.permanent ? `改成 ${days} 天` : '改成永久'}</T>
+                </Pressable>
+              ) : null}
               {st.open && confirming !== inv.id ? (
                 <Pressable
                   accessibilityRole="button"
