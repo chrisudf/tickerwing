@@ -52,7 +52,8 @@ export type RiskView = {
 
 /** 旧服务器 / 旧扫描没有 risk 字段时返回 null，界面就不显示 */
 export function riskView(risk: Risk | null | undefined): RiskView | null {
-  if (!risk || !(risk.level in LEVEL)) return null;
+  // own key only: `in` would let an inherited name like 'toString' through
+  if (!risk || !Object.prototype.hasOwnProperty.call(LEVEL, risk.level)) return null;
   const lights = RISK_LIGHTS.map((l) => ({ name: l.name, rule: l.rule, on: risk[l.key] }));
   return {
     dots: lights.map((l) => (l.on ? '●' : l.on === null ? '·' : '○')).join(''),

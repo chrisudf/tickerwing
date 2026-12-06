@@ -249,7 +249,7 @@ function WatchRow({ row }: { row: LiveRow }) {
       onTouchesUp={() => pressed.set(withTiming(0, { duration: 160 }))}
       accessible
       accessibilityRole="button"
-      accessibilityLabel={`${row.ticker} 详情`}
+      accessibilityLabel={`${row.ticker} 详情${riskLine && rv ? `，风险${rv.label}：${rv.lit}` : ''}`}
       accessibilityHint="长按可以拖动排序"
       onAccessibilityTap={open}>
       <Animated.View style={[styles.row, surface]}>

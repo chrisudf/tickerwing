@@ -19,6 +19,8 @@ describe('riskView', () => {
 
   it('未知等级不显示', () => {
     expect(riskView(risk({ level: 'panic' as Risk['level'] }))).toBeNull();
+    expect(riskView(risk({ level: 'toString' as Risk['level'] }))).toBeNull();
+    expect(riskView(risk({ level: 'constructor' as Risk['level'] }))).toBeNull();
   });
 
   it('全灭：正常，没有亮着的灯名', () => {
