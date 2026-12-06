@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   Pressable,
   RefreshControl,
@@ -18,7 +18,7 @@ import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { useTheme } from '@/hooks/use-theme';
 import {
-  adminError,
+  adminErrorLine,
   ago,
   canSwitchPermanence,
   groupCode,
@@ -27,11 +27,13 @@ import {
   needsReauth,
   resetMessage,
   serverSupportsPermanent,
+  type ReauthStep,
 } from '@/lib/admin';
 import type { AdminInvite, AdminUser, ResetCode, User } from '@/lib/api';
 import { confirm } from '@/lib/confirm';
 import { GoogleCancelled, googleAvailable, googleIdToken } from '@/lib/google';
 import {
+  REAUTH_KEY,
   useAdminInvites,
   useAdminUsers,
   useAuthConfig,
@@ -50,6 +52,15 @@ import { useSession } from '@/lib/session';
 
 const now = () => Date.now() / 1000;
 
+/** 确认身份走到哪一步。各行下面那句话跟着它变，见 adminErrorLine */
+const ReauthContext = createContext<ReauthStep>(null);
+
+function ActionError({ error }: { error: unknown }) {
+  const line = adminErrorLine(error, useContext(ReauthContext));
+  if (!line) return null;
+  return <T color={line.tone === 'error' ? 'down' : 'textSecondary'}>{line.text}</T>;
+}
+
 /**
  * 管理员页：发邀请码、给忘了密码的人生成重置码、让丢了手机的人退出登录、停用和删除用户。
  * 只有 owner 进得来。
@@ -66,13 +77,15 @@ export default function AdminScreen() {
   const pull = usePullRefresh(invites.refetch, users.refetch);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const qc = useQueryClient();
-  const [reauth, setReauth] = useState<'needed' | 'done' | null>(null);
+  const [reauth, setReauth] = useState<ReauthStep>(null);
 
   // 这一页上任何一个改动被服务器以「要先确认身份」拒绝，都在这里接住
   useEffect(
     () =>
       qc.getMutationCache().subscribe((event) => {
         if (event.type !== 'updated') return;
+        // 确认身份那一下自己也是一次改动，不算「再点的那一次」
+        if (event.mutation.options.mutationKey?.[0] === REAUTH_KEY[0]) return;
         const { status, error } = event.mutation.state;
         // 确认完以后再点的那一次成功了：「再点一次」那句话撤掉
         if (status === 'success') setReauth((cur) => (cur === 'done' ? null : cur));
@@ -86,28 +99,30 @@ export default function AdminScreen() {
   if (me.isPending) return <Placeholder loading />;
   if (!me.data?.user.is_owner) return <Placeholder message="只有管理员能用这一页" />;
   return (
-    <KeyboardAvoid scrollRef={scrollRef}>
-      <ScrollView
-        ref={scrollRef}
-        automaticallyAdjustKeyboardInsets
-        style={{ backgroundColor: theme.background }}
-        contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled"
-        contentInsetAdjustmentBehavior="automatic"
-        refreshControl={
-          <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} />
-        }>
-        {reauth === 'needed' ? (
-          <ReauthCard user={me.data.user} onDone={() => setReauth('done')} />
-        ) : reauth === 'done' ? (
-          <Card>
-            <T color="textSecondary">确认好了。再点一次刚才的操作。</T>
-          </Card>
-        ) : null}
-        <InvitesCard />
-        <UsersCard />
-      </ScrollView>
-    </KeyboardAvoid>
+    <ReauthContext value={reauth}>
+      <KeyboardAvoid scrollRef={scrollRef}>
+        <ScrollView
+          ref={scrollRef}
+          automaticallyAdjustKeyboardInsets
+          style={{ backgroundColor: theme.background }}
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          contentInsetAdjustmentBehavior="automatic"
+          refreshControl={
+            <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} />
+          }>
+          {reauth === 'needed' ? (
+            <ReauthCard user={me.data.user} onDone={() => setReauth('done')} />
+          ) : reauth === 'done' ? (
+            <Card>
+              <T color="textSecondary">确认好了。再点一次刚才的操作。</T>
+            </Card>
+          ) : null}
+          <InvitesCard />
+          <UsersCard />
+        </ScrollView>
+      </KeyboardAvoid>
+    </ReauthContext>
   );
 }
 
@@ -238,7 +253,7 @@ function InvitesCard() {
           />
         </View>
       ) : null}
-      {create.error ? <T color="down">{adminError(create.error)}</T> : null}
+      <ActionError error={create.error} />
       <Button
         title="生成邀请码"
         busy={create.isPending}
@@ -273,7 +288,7 @@ function InvitesCard() {
       ) : null}
 
       {invites.error ? <T color="down">{invites.error.message}</T> : null}
-      {setPermanent.error ? <T color="down">{adminError(setPermanent.error)}</T> : null}
+      <ActionError error={setPermanent.error} />
       {invites.data?.invites.map((inv) => {
         const st = inviteState(inv, now());
         return (
@@ -326,7 +341,7 @@ function InvitesCard() {
           </View>
         );
       })}
-      {revoke.error ? <T color="down">{adminError(revoke.error)}</T> : null}
+      <ActionError error={revoke.error} />
     </Card>
   );
 }
@@ -487,10 +502,10 @@ function UserRow({ user, expanded, onToggle }: { user: AdminUser; expanded: bool
               </>
             ) : null}
           </View>
-          {resetCode.error ? <T color="down">{adminError(resetCode.error)}</T> : null}
-          {signOut.error ? <T color="down">{adminError(signOut.error)}</T> : null}
-          {disable.error ? <T color="down">{adminError(disable.error)}</T> : null}
-          {remove.error ? <T color="down">{adminError(remove.error)}</T> : null}
+          <ActionError error={resetCode.error} />
+          <ActionError error={signOut.error} />
+          <ActionError error={disable.error} />
+          <ActionError error={remove.error} />
           {done ? <T color="textSecondary">{done}</T> : null}
           {code ? (
             <OneTimeCode

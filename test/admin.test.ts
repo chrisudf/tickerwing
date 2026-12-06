@@ -2,6 +2,7 @@ import { describe, expect, test } from '@jest/globals';
 
 import {
   adminError,
+  adminErrorLine,
   ago,
   canSwitchPermanence,
   groupCode,
@@ -111,5 +112,20 @@ describe('登录设备和确认身份', () => {
     );
     expect(adminError(new ApiError(400, '不能停用管理员'))).toBe('不能停用管理员');
     expect(adminError(null)).toBe('没成功，再试一次');
+  });
+
+  test('那句「先确认」只在卡片开着时留着：确认完改成再点一次，之后撤掉', () => {
+    const blocked = new ApiError(403, '先确认是你本人', 'reauth_required');
+    expect(adminErrorLine(blocked, 'needed')).toEqual({
+      text: '先在这一页最上面确认是你本人，再点一次。',
+      tone: 'error',
+    });
+    expect(adminErrorLine(blocked, 'done')).toEqual({ text: '确认好了，再点一次。', tone: 'hint' });
+    expect(adminErrorLine(blocked, null)).toBeNull();
+    // 别的错不管确认到哪一步都照常写
+    const other = new ApiError(400, '不能停用管理员');
+    for (const step of ['needed', 'done', null] as const)
+      expect(adminErrorLine(other, step)).toEqual({ text: '不能停用管理员', tone: 'error' });
+    expect(adminErrorLine(null, 'needed')).toBeNull();
   });
 });

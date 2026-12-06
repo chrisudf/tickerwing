@@ -90,3 +90,19 @@ export function adminError(e: unknown): string {
   if (needsReauth(e)) return '先在这一页最上面确认是你本人，再点一次。';
   return e instanceof Error && e.message ? e.message : '没成功，再试一次';
 }
+
+/** 确认身份走到哪一步：needed 卡片开着、等确认；done 确认好了、等再点一次；null 没这回事 */
+export type ReauthStep = 'needed' | 'done' | null;
+
+/**
+ * 一个操作下面那行字。被「要先确认身份」挡回来的那种，这句话只在卡片还开着的时候是对的：
+ * 确认完改成提醒再点一次，再点的那次成功以后，别的行上剩下的同一句话一起撤掉。
+ */
+export function adminErrorLine(
+  e: unknown,
+  step: ReauthStep,
+): { text: string; tone: 'error' | 'hint' } | null {
+  if (!e) return null;
+  if (!needsReauth(e) || step === 'needed') return { text: adminError(e), tone: 'error' };
+  return step === 'done' ? { text: '确认好了，再点一次。', tone: 'hint' } : null;
+}

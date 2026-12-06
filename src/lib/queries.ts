@@ -700,9 +700,12 @@ export function useDeleteUser() {
 /**
  * 再确认一次是本人：对了以后当前这个登录在 minutes 分钟内算「刚确认过」，管理员的写操作要它。
  */
+export const REAUTH_KEY = ['reauth'] as const;
+
 export function useReauth() {
   const s = useAuthed();
   return useMutation({
+    mutationKey: REAUTH_KEY,
     mutationFn: (proof: Proof) =>
       request<{ ok: boolean; minutes: number }>(s, '/me/reauth', { method: 'POST', body: proof }),
   });
