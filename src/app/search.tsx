@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 
+import { KeyboardAvoid } from '@/components/keyboard';
 import { TickerIcon } from '@/components/ticker-icon';
 import { Card, Divider, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
@@ -49,94 +50,99 @@ export default function SearchScreen() {
     else if (!results.length) note = '没找到。换个写法，或者直接输代码。';
   }
 
+  // 键盘开着时结果的后几行在键盘底下：让滚动区给键盘让位，拖一下结果就收起键盘
   return (
-    <ScrollView
-      style={{ backgroundColor: theme.background }}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
-      contentInsetAdjustmentBehavior="automatic">
-      <View style={styles.inputRow}>
-        <TextInput
-          style={[
-            styles.input,
-            { color: theme.text, backgroundColor: theme.card, borderColor: theme.border },
-          ]}
-          value={text}
-          onChangeText={setText}
-          placeholder="代码或公司名"
-          placeholderTextColor={theme.textMuted}
-          autoFocus
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="search"
-          clearButtonMode="while-editing"
-          onSubmitEditing={() => {
-            // 回车：像代码就直接打开，不然打开第一条
-            const t = directTicker(typed, []) ?? results[0]?.ticker;
-            if (t) open(t);
-          }}
-          accessibilityLabel="找股票"
-        />
-        {typed && waiting ? <ActivityIndicator color={theme.textMuted} /> : null}
-      </View>
+    <KeyboardAvoid>
+      <ScrollView
+        style={{ backgroundColor: theme.background }}
+        contentContainerStyle={styles.content}
+        automaticallyAdjustKeyboardInsets
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
+        contentInsetAdjustmentBehavior="automatic">
+        <View style={styles.inputRow}>
+          <TextInput
+            style={[
+              styles.input,
+              { color: theme.text, backgroundColor: theme.card, borderColor: theme.border },
+            ]}
+            value={text}
+            onChangeText={setText}
+            placeholder="代码或公司名"
+            placeholderTextColor={theme.textMuted}
+            autoFocus
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            clearButtonMode="while-editing"
+            onSubmitEditing={() => {
+              // 回车：像代码就直接打开，不然打开第一条
+              const t = directTicker(typed, []) ?? results[0]?.ticker;
+              if (t) open(t);
+            }}
+            accessibilityLabel="找股票"
+          />
+          {typed && waiting ? <ActivityIndicator color={theme.textMuted} /> : null}
+        </View>
 
-      {note ? (
-        <T variant="small" color={search.error ? 'down' : 'textMuted'}>
-          {note}
-        </T>
-      ) : null}
+        {note ? (
+          <T variant="small" color={search.error ? 'down' : 'textMuted'}>
+            {note}
+          </T>
+        ) : null}
 
-      {direct || results.length ? (
-        <Card style={[styles.list, waiting && results.length ? styles.waiting : null]}>
-          {/* 搜到的在前；「按代码直接打开」垫在最后，搜不到时它是唯一的一行 */}
-          {results.map((r, i) => (
-            <View key={r.ticker}>
-              {i > 0 ? <Divider /> : null}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`${r.ticker} ${r.name ?? ''}`}
-                onPress={() => open(r.ticker)}
-                style={styles.row}>
-                <TickerIcon ticker={r.ticker} size={36} />
-                <View style={styles.rowText}>
-                  <T variant="bodyBold">{r.ticker}</T>
-                  {r.name ? (
-                    <T variant="small" color="textSecondary" numberOfLines={1}>
-                      {prettyName(r.name)}
+        {direct || results.length ? (
+          <Card style={[styles.list, waiting && results.length ? styles.waiting : null]}>
+            {/* 搜到的在前；「按代码直接打开」垫在最后，搜不到时它是唯一的一行 */}
+            {results.map((r, i) => (
+              <View key={r.ticker}>
+                {i > 0 ? <Divider /> : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${r.ticker} ${r.name ?? ''}`}
+                  onPress={() => open(r.ticker)}
+                  style={styles.row}>
+                  <TickerIcon ticker={r.ticker} size={36} />
+                  <View style={styles.rowText}>
+                    <T variant="bodyBold">{r.ticker}</T>
+                    {r.name ? (
+                      <T variant="small" color="textSecondary" numberOfLines={1}>
+                        {prettyName(r.name)}
+                      </T>
+                    ) : null}
+                  </View>
+                  {mine.has(r.ticker) ? (
+                    <T variant="caption" color="textMuted">
+                      在名单里
                     </T>
                   ) : null}
-                </View>
-                {mine.has(r.ticker) ? (
-                  <T variant="caption" color="textMuted">
-                    在名单里
-                  </T>
-                ) : null}
-                <T color="textMuted">›</T>
-              </Pressable>
-            </View>
-          ))}
-          {direct ? (
-            <>
-              {results.length ? <Divider /> : null}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`直接打开 ${direct}`}
-                onPress={() => open(direct)}
-                style={styles.row}>
-                <TickerIcon ticker={direct} size={36} />
-                <View style={styles.rowText}>
-                  <T variant="bodyBold">{direct}</T>
-                  <T variant="small" color="textMuted">
-                    按代码直接打开
-                  </T>
-                </View>
-                <T color="textMuted">›</T>
-              </Pressable>
-            </>
-          ) : null}
-        </Card>
-      ) : null}
-    </ScrollView>
+                  <T color="textMuted">›</T>
+                </Pressable>
+              </View>
+            ))}
+            {direct ? (
+              <>
+                {results.length ? <Divider /> : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`直接打开 ${direct}`}
+                  onPress={() => open(direct)}
+                  style={styles.row}>
+                  <TickerIcon ticker={direct} size={36} />
+                  <View style={styles.rowText}>
+                    <T variant="bodyBold">{direct}</T>
+                    <T variant="small" color="textMuted">
+                      按代码直接打开
+                    </T>
+                  </View>
+                  <T color="textMuted">›</T>
+                </Pressable>
+              </>
+            ) : null}
+          </Card>
+        ) : null}
+      </ScrollView>
+    </KeyboardAvoid>
   );
 }
 

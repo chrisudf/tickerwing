@@ -402,6 +402,7 @@ function AlertsCard({ ticker, close }: { ticker: string; close: number | null })
               placeholder={close != null ? `现价 ${price(close)}` : '目标价'}
               placeholderTextColor={theme.textMuted}
               keyboardType="decimal-pad"
+              autoFocus
               onSubmitEditing={submit}
               accessibilityLabel="提醒的价"
             />
