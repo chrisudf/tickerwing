@@ -19,6 +19,7 @@ import { Button, Card, Divider, SectionTitle, T } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { NotifyPrefs, Quiet, User } from '@/lib/api';
+import { confirm } from '@/lib/confirm';
 import { scanLine } from '@/lib/format';
 import { GoogleCancelled, googleAvailable, googleIdToken } from '@/lib/google';
 import { pushAvailability } from '@/lib/push';
@@ -138,7 +139,19 @@ export default function SettingsScreen() {
           </Card>
 
           <View style={styles.signOut}>
-            <Button title="退出登录" kind="danger" onPress={signOut} />
+            <Button
+              title="退出登录"
+              kind="danger"
+              onPress={async () => {
+                const ok = await confirm({
+                  title: '退出登录？',
+                  message: '这台设备不再收到通知；再进来要重新输密码。',
+                  confirm: '退出',
+                  destructive: true,
+                });
+                if (ok) void signOut();
+              }}
+            />
           </View>
         </ScrollView>
       </KeyboardAvoid>

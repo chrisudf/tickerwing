@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, usePreventRemove, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { useAnimatedRef, useAnimatedStyle } from 'react-native-reanimated';
@@ -10,6 +10,7 @@ import { TickerIcon } from '@/components/ticker-icon';
 import { Button, Card, Placeholder, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { confirm } from '@/lib/confirm';
 import { cleanTicker } from '@/lib/format';
 import { removeSelected, toggleAll, toggleOne } from '@/lib/selection';
 import { useCompanyLookup, useSaveWatchlist, useWatchlist } from '@/lib/queries';
@@ -38,8 +39,31 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
   const [unverified, setUnverified] = useState<{ ticker: string; why: string } | null>(null);
   const [added, setAdded] = useState<string | null>(null);
 
-  const close = () => (router.canGoBack() ? router.back() : router.replace('/'));
   const dirty = list.join(',') !== initial.join(',');
+  // 用户已经说了「放弃改动」，或者是保存成功 / 恢复默认之后自己要走：不再拦
+  const [allowLeave, setAllowLeave] = useState(false);
+
+  // 改了没保存就要离开（点返回、安卓返回键、iOS 下滑关掉这一页）：先问一句，不然改动悄悄丢了
+  const disablePrevention = usePreventRemove(dirty && !allowLeave, ({ repeat }) => {
+    void confirm({
+      title: '放弃没保存的改动？',
+      message: '名单改过了但还没点「保存」。',
+      confirm: '放弃改动',
+      cancel: '继续编辑',
+      destructive: true,
+    }).then((ok) => {
+      if (!ok) return;
+      setAllowLeave(true);
+      repeat();
+    });
+  });
+
+  const close = () => {
+    setAllowLeave(true);
+    disablePrevention();
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  };
   const canSave = dirty && list.length > 0 && !save.isPending;
   const allSelected = list.length > 0 && selected.size === list.length;
 
@@ -235,7 +259,15 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
           <Button
             title="恢复默认名单"
             kind="danger"
-            onPress={() => save.mutate(null, { onSuccess: close })}
+            onPress={async () => {
+              const ok = await confirm({
+                title: '恢复默认名单？',
+                message: '你自己加的票和排的顺序都会丢掉，换回默认名单。自己填的价值区不受影响。',
+                confirm: '恢复默认',
+                destructive: true,
+              });
+              if (ok) save.mutate(null, { onSuccess: close });
+            }}
             disabled={save.isPending}
           />
         ) : null}

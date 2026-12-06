@@ -19,6 +19,7 @@ import {
   stateColor,
   timeToDate,
   zoneRange,
+  parseDecimal,
 } from '@/lib/format';
 
 describe('数字', () => {
@@ -202,5 +203,23 @@ describe('PE 新字段的格式', () => {
     expect(revisionText({ up30: 6, down30: 5, eps: -0.07, eps_30d: -0.09 })).toBe('↑6/↓5 · −0.09→−0.07');
     expect(revisionText({ up30: 8, down30: 11, eps: 15.2, eps_30d: 15.22 })).toBe('↑8/↓11 · −0.1%');
     expect(revisionText({ err: 'x' })).toBe('—');
+  });
+});
+
+describe('手打的数字', () => {
+  test('点和逗号都能当小数点；千分位的逗号去掉', () => {
+    expect(parseDecimal('12.5')).toBe(12.5);
+    expect(parseDecimal(' 12,5 ')).toBe(12.5);
+    expect(parseDecimal('1,234.5')).toBe(1234.5);
+    expect(parseDecimal('1,234,567')).toBe(1234567);
+    expect(parseDecimal('340')).toBe(340);
+    expect(parseDecimal('.5')).toBe(0.5);
+    expect(parseDecimal('12.')).toBe(12);
+  });
+
+  test('不是数的都是 NaN（不会被当成 0）', () => {
+    for (const bad of ['', '  ', 'abc', '12.5.1', '-5', '1e3', '12,5,', '1,23,4', '12,5.1', '$12', '.']) {
+      expect(parseDecimal(bad)).toBeNaN();
+    }
   });
 });

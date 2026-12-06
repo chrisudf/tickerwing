@@ -19,11 +19,13 @@ import { ZoneBar } from '@/components/zone-bar';
 import { MaxContentWidth, Spacing, type ThemeColor } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { Card as CardData, FilingEvent, Tier } from '@/lib/api';
+import { confirm } from '@/lib/confirm';
 import {
   bandText,
   changeColor,
   fiscalLabel,
   growthPct,
+  parseDecimal,
   pctRank,
   pe,
   prettyName,
@@ -237,8 +239,8 @@ function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
   };
 
   const submit = () => {
-    const a = Number(lo);
-    const b = Number(hi);
+    const a = parseDecimal(lo);
+    const b = parseDecimal(hi);
     if (!(a > 0) || !(b > a)) {
       setFormError('要两个正数，下沿小于上沿');
       return;
@@ -327,7 +329,17 @@ function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
             <Button
               title={fallback ? `恢复默认（${zoneRange(fallback)}）` : '清掉我填的'}
               kind="danger"
-              onPress={() => save.mutate(null, { onSuccess: () => setEditing(false) })}
+              onPress={async () => {
+                const ok = await confirm({
+                  title: fallback ? '恢复默认价值区？' : '清掉你填的价值区？',
+                  message: fallback
+                    ? `你填的 ${zoneRange(zone)} 会被删掉，换回默认的 ${zoneRange(fallback)}。`
+                    : `你填的 ${zoneRange(zone)} 会被删掉，这只票就没有价值区了。`,
+                  confirm: fallback ? '恢复默认' : '清掉',
+                  destructive: true,
+                });
+                if (ok) save.mutate(null, { onSuccess: () => setEditing(false) });
+              }}
               disabled={save.isPending}
             />
           ) : null}
