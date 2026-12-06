@@ -85,12 +85,20 @@ export async function getPushToken(ask: boolean): Promise<PushToken> {
   }
   if (!granted) throw new Error('没有通知权限。到系统设置里给这个 app 打开通知，再回来点一次。');
 
-  const token = (await Notifications.getExpoPushTokenAsync({ projectId: projectId() })).data;
-  if (Platform.OS !== 'android') return { token, platform: Platform.OS };
-  // 拿不到 Firebase 设备号不算失败：服务器照旧走 Expo
-  const fcm = await Notifications.getDevicePushTokenAsync()
-    .then((t) => (typeof t.data === 'string' && t.data ? t.data : undefined))
-    .catch(() => undefined);
+  if (Platform.OS !== 'android') {
+    const token = (await Notifications.getExpoPushTokenAsync({ projectId: projectId() })).data;
+    return { token, platform: Platform.OS };
+  }
+  // 安卓先读一次 Firebase 设备号，再拿同一个去换 Expo token：不传的话 Expo 内部会再读一次，
+  // 两次之间设备号换了，两条路就对不上同一个注册。读不到不算失败：服务器照旧走 Expo
+  const device = await Notifications.getDevicePushTokenAsync().catch(() => undefined);
+  const fcm = typeof device?.data === 'string' && device.data ? device.data : undefined;
+  const token = (
+    await Notifications.getExpoPushTokenAsync({
+      projectId: projectId(),
+      ...(fcm && device ? { devicePushToken: device } : {}),
+    })
+  ).data;
   return fcm ? { token, platform: 'android', fcm } : { token, platform: 'android' };
 }
 
