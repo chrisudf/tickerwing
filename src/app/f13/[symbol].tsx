@@ -26,7 +26,7 @@ export default function F13Screen() {
   const { data, error, isPending, isRefetching, refetch } = useF13(ticker);
 
   const shown = (data?.actions ?? []).filter((a) => matchesFilter(a, filter));
-  // 加减不到 5% 和没动的折叠在最后：照样能看，但不和真正的动作混在一起
+  // 小变动（加减不到 5%，或仓位不到组合 0.1%）和没动的折叠在最后：照样能看，但不和真正的动作混在一起
   const main = shown.filter((a) => !a.minor && a.action !== 'hold');
   const quiet = shown.filter((a) => a.minor || a.action === 'hold');
 
@@ -58,7 +58,7 @@ export default function F13Screen() {
                 hitSlop={8}
                 style={styles.more}>
                 <T variant="small" color="accent">
-                  {showMinor ? '收起小变动' : `另有 ${quiet.length} 家变动不到 5% 或没动 ›`}
+                  {showMinor ? '收起小变动' : `另有 ${quiet.length} 家小变动或没动 ›`}
                 </T>
               </Pressable>
             ) : undefined
@@ -81,7 +81,7 @@ function Header({ data, filter, onFilter }: { data: F13; filter: F13Filter; onFi
         <F13Bar data={data} />
         <T variant="bodyBold">{data.summary}</T>
         <T variant="small" color="textSecondary">
-          本季末 {data.holders} 家持有。13F 是季末快照：季内买了又卖的看不到，也不含空头和期权。
+          本季末 {data.holders} 家持有。13F 是季末快照：季内买了又卖的看不到，也不含空头和期权。加减不到 5%、或仓位不到组合 0.1% 的算小变动，不进家数。
         </T>
         {!data.split.checked ? (
           <T variant="small" color="warn">

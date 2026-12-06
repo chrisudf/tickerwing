@@ -368,7 +368,7 @@ export type F13Action = {
   action: F13ActionKind;
   /** 股数变化百分比（已按拆股修正）；建仓为 null，清仓为 -100 */
   pct: number | null;
-  /** 加减不到 5%：列出来，但不进家数和结论 */
+  /** 加减不到 5%，或仓位两季都不到组合 0.1%：列出来，但不进家数和结论 */
   minor: boolean;
   /** 占这家组合的百分比（清仓的是上一季的占比） */
   weight: number | null;
