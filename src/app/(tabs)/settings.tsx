@@ -322,7 +322,8 @@ function LoginMethods({ user }: { user: User }) {
   // 不然之后每次切回设置页都会再展开
   const { bind } = useLocalSearchParams<{ bind?: string }>();
   const router = useRouter();
-  const [seenBind, setSeenBind] = useState(bind);
+  // 初值是 undefined：第一次从提醒点进来（组件刚挂上、bind 已经是 email）也要展开
+  const [seenBind, setSeenBind] = useState<string | undefined>(undefined);
   if (bind !== seenBind) {
     setSeenBind(bind);
     if (bind === 'email') setEmailOpen(true);

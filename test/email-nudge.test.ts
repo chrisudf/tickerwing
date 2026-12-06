@@ -1,3 +1,5 @@
+import { describe, expect, test } from '@jest/globals';
+
 import type { User } from '@/lib/api';
 import { dismissNudge, isNudgeDismissed, nudgeKey, shouldNudge } from '@/lib/email-nudge';
 
