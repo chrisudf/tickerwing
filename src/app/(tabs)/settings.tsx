@@ -25,6 +25,7 @@ import { scanLine } from '@/lib/format';
 import { GoogleCancelled, googleAvailable, googleIdToken } from '@/lib/google';
 import { pushAvailability } from '@/lib/push';
 import {
+  type Proof,
   useAuthConfig,
   useChangePassword,
   useDeleteAccount,
@@ -319,7 +320,15 @@ function AccountActions({ user }: { user: User }) {
   );
 }
 
-/** 登录方式：绑定 Google（一点就登录）、绑定邮箱（忘了密码发重置码到这里） */
+type MethodStep = 'bind-google' | 'unbind-google' | 'bind-email' | 'unbind-email';
+
+/**
+ * 登录方式：绑定 Google（一点就登录）、绑定邮箱（忘了密码发重置码到这里）。
+ *
+ * 这四个动作（绑 / 解绑 × Google / 邮箱）改了以后就多了或少了一条进门的路，所以都要再确认
+ * 一次是本人，和改密码、删号一样：有密码的输密码；没密码、绑了 Google 的重新点一次 Google；
+ * 两样都没有的账号（服务器上用命令行建的）服务器不设这道关，解绑前只弹一次确认框。
+ */
 function LoginMethods({ user }: { user: User }) {
   const theme = useTheme();
   const config = useAuthConfig();
@@ -328,8 +337,9 @@ function LoginMethods({ user }: { user: User }) {
   const sendCode = useSendEmailCode();
   const verifyEmail = useVerifyEmail();
   const removeEmail = useRemoveEmail();
+  const [step, setStep] = useState<MethodStep | null>(null);
   const [googleError, setGoogleError] = useState<string | null>(null);
-  const [emailOpen, setEmailOpen] = useState(false);
+  const [password, setPassword] = useState('');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   // 从自选页的「绑定邮箱」提醒点过来（?bind=email）：直接展开填邮箱的地方。用完把参数清掉，
@@ -352,22 +362,104 @@ function LoginMethods({ user }: { user: User }) {
   const mail = config.data.mail;
   if (!googleOK && !user.google && !mail && !user.email) return null;
 
-  const bindGoogle = async () => {
+  const hasPassword = user.has_password;
+  // 没密码、绑了 Google：靠重新点一次 Google 确认身份
+  const viaGoogle = !hasPassword && !!user.google;
+
+  const reset = () => {
     setGoogleError(null);
+    setPassword('');
+    setCode('');
+    linkGoogle.reset();
+    unlinkGoogle.reset();
+    sendCode.reset();
+    verifyEmail.reset();
+    removeEmail.reset();
+  };
+  const close = () => {
+    reset();
+    setStep(null);
+  };
+  /** 弹 Google 选账号拿 ID token；取消了回 null，什么都不做 */
+  const google = async (): Promise<string | null> => {
+    setGoogleError(null);
+    if (!googleOK) {
+      setGoogleError('这个版本的 app 用不了 Google 确认，要换新版 app。');
+      return null;
+    }
     try {
-      linkGoogle.mutate(await googleIdToken(webClientId!));
+      return await googleIdToken(webClientId!);
     } catch (e) {
       if (!(e instanceof GoogleCancelled))
-        setGoogleError(e instanceof Error ? e.message : 'Google 绑定失败');
+        setGoogleError(e instanceof Error ? e.message : 'Google 确认失败');
+      return null;
     }
   };
+  /** 这次操作带的凭据。没密码的人先弹 Google；取消了回 null */
+  const proof = async (): Promise<Proof | null> => {
+    if (hasPassword) return { password };
+    if (!viaGoogle) return {};
+    const idToken = await google();
+    return idToken ? { id_token: idToken } : null;
+  };
+
+  const start = async (next: MethodStep) => {
+    reset();
+    if (step === next) return setStep(null);
+    // 有密码的：展开一块输密码的表单。绑邮箱还要填地址，谁都要展开
+    if (hasPassword || next === 'bind-email') return setStep(next);
+    setStep(null);
+    if (next === 'bind-google') {
+      // 到这里的是两样都没有的账号：不用再确认，直接选要绑的 Google 账号
+      const idToken = await google();
+      if (idToken) linkGoogle.mutate({ idToken });
+      return;
+    }
+    // 没密码的人解绑邮箱：先问一句，再用 Google 确认（解绑 Google 要先有密码，走不到这里）
+    const ok = await confirm({
+      title: '解绑邮箱？',
+      message: '解绑后忘了密码就不能自己发重置码了。',
+      confirm: '解绑',
+      destructive: true,
+    });
+    if (!ok) return;
+    const p = await proof();
+    if (p) removeEmail.mutate(p);
+  };
+
+  const sendEmailCode = async () => {
+    const p = await proof();
+    if (p) sendCode.mutate({ email: email.trim(), ...p });
+  };
+
   const input = [
     styles.textInput,
     { color: theme.text, backgroundColor: theme.background, borderColor: theme.border },
   ];
-  const googleErr = googleError ?? linkGoogle.error?.message ?? unlinkGoogle.error?.message;
-  const emailErr =
-    sendCode.error?.message ?? verifyEmail.error?.message ?? removeEmail.error?.message;
+  const passwordField = hasPassword ? (
+    <PasswordInput
+      style={input}
+      value={password}
+      onChangeText={setPassword}
+      placeholder="输入密码确认是你本人"
+      placeholderTextColor={theme.textMuted}
+      autoComplete="current-password"
+      textContentType="password"
+      accessibilityLabel="密码"
+    />
+  ) : null;
+  const cancel = (
+    <Pressable accessibilityRole="button" accessibilityLabel="取消" onPress={close} hitSlop={8} style={styles.link}>
+      <T color="textSecondary">取消</T>
+    </Pressable>
+  );
+  const error =
+    googleError ??
+    linkGoogle.error?.message ??
+    unlinkGoogle.error?.message ??
+    sendCode.error?.message ??
+    verifyEmail.error?.message ??
+    removeEmail.error?.message;
 
   return (
     <Card>
@@ -377,7 +469,7 @@ function LoginMethods({ user }: { user: User }) {
           <View style={styles.methodLine}>
             <Line label="Google" value={user.google ?? '未绑定'} />
           </View>
-          {user.google && !user.has_password ? (
+          {user.google && !hasPassword ? (
             // 没密码的人解绑了就登录不了（服务器也会拒）：先设密码
             <T variant="small" color="textMuted">
               先设密码才能解绑
@@ -386,7 +478,7 @@ function LoginMethods({ user }: { user: User }) {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="解绑 Google"
-              onPress={() => unlinkGoogle.mutate()}
+              onPress={() => void start('unbind-google')}
               hitSlop={8}>
               <T color="textSecondary">解绑</T>
             </Pressable>
@@ -394,14 +486,47 @@ function LoginMethods({ user }: { user: User }) {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="绑定 Google"
-              onPress={bindGoogle}
+              onPress={() => void start('bind-google')}
               hitSlop={8}>
               <T color="accent">绑定</T>
             </Pressable>
           )}
         </View>
       ) : null}
-      {googleErr ? <T color="down">{googleErr}</T> : null}
+      {step === 'bind-google' ? (
+        <View style={styles.form}>
+          <T variant="small" color="textMuted">
+            绑上以后，用那个 Google 账号点一下就能登录这个账号，所以先输一次密码。
+          </T>
+          {passwordField}
+          <Button
+            title="选 Google 账号并绑定"
+            busy={linkGoogle.isPending}
+            disabled={!password}
+            onPress={async () => {
+              const idToken = await google();
+              if (idToken) linkGoogle.mutate({ idToken, password }, { onSuccess: close });
+            }}
+          />
+          {cancel}
+        </View>
+      ) : null}
+      {step === 'unbind-google' ? (
+        <View style={styles.form}>
+          <T variant="small" color="textMuted">
+            解绑后不能再用这个 Google 账号登录，只能用用户名和密码。
+          </T>
+          {passwordField}
+          <Button
+            title="解绑 Google"
+            kind="danger"
+            busy={unlinkGoogle.isPending}
+            disabled={!password}
+            onPress={() => unlinkGoogle.mutate({ password }, { onSuccess: close })}
+          />
+          {cancel}
+        </View>
+      ) : null}
       {mail || user.email ? (
         <>
           <Divider />
@@ -413,7 +538,7 @@ function LoginMethods({ user }: { user: User }) {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="解绑邮箱"
-                onPress={() => removeEmail.mutate()}
+                onPress={() => void start('unbind-email')}
                 hitSlop={8}>
                 <T color="textSecondary">解绑</T>
               </Pressable>
@@ -421,12 +546,7 @@ function LoginMethods({ user }: { user: User }) {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="绑定邮箱"
-                onPress={() => {
-                  setEmailOpen(!emailOpen);
-                  sendCode.reset();
-                  verifyEmail.reset();
-                  setCode('');
-                }}
+                onPress={() => void start('bind-email')}
                 hitSlop={8}>
                 <T color="accent">绑定</T>
               </Pressable>
@@ -434,7 +554,23 @@ function LoginMethods({ user }: { user: User }) {
           </View>
         </>
       ) : null}
-      {emailOpen && !user.email ? (
+      {step === 'unbind-email' ? (
+        <View style={styles.form}>
+          <T variant="small" color="textMuted">
+            解绑后忘了密码就不能自己发重置码了。
+          </T>
+          {passwordField}
+          <Button
+            title="解绑邮箱"
+            kind="danger"
+            busy={removeEmail.isPending}
+            disabled={!password}
+            onPress={() => removeEmail.mutate({ password }, { onSuccess: close })}
+          />
+          {cancel}
+        </View>
+      ) : null}
+      {step === 'bind-email' && !user.email ? (
         <View style={styles.form}>
           <KeyboardTextInput
             style={input}
@@ -449,12 +585,18 @@ function LoginMethods({ user }: { user: User }) {
             textContentType="emailAddress"
             accessibilityLabel="邮箱地址"
           />
+          {passwordField}
+          {viaGoogle ? (
+            <T variant="small" color="textMuted">
+              你还没有密码：发验证码之前会让你用 Google 确认一次是本人。
+            </T>
+          ) : null}
           <Button
             title={sendCode.data ? '重新发送验证码' : '发送验证码'}
             kind="secondary"
             busy={sendCode.isPending}
-            disabled={!email.includes('@')}
-            onPress={() => sendCode.mutate(email.trim())}
+            disabled={!email.includes('@') || (hasPassword && !password)}
+            onPress={() => void sendEmailCode()}
           />
           {sendCode.data ? (
             <>
@@ -476,15 +618,14 @@ function LoginMethods({ user }: { user: User }) {
                 title="确认绑定"
                 busy={verifyEmail.isPending}
                 disabled={code.trim().length < 6}
-                onPress={() =>
-                  verifyEmail.mutate(code.trim(), { onSuccess: () => setEmailOpen(false) })
-                }
+                onPress={() => verifyEmail.mutate(code.trim(), { onSuccess: close })}
               />
             </>
           ) : null}
+          {cancel}
         </View>
       ) : null}
-      {emailErr ? <T color="down">{emailErr}</T> : null}
+      {error ? <T color="down">{error}</T> : null}
       <T variant="small" color="textMuted">
         {
           '绑了 Google 以后，登录页点「用 Google 登录」就能进来；绑了邮箱，忘了密码可以自己发重置码。'

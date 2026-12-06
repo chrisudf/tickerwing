@@ -9,6 +9,7 @@ import {
   cacheScope,
   fetchAuthConfig,
   request,
+  requestOrOld,
   type AdminInvite,
   type AdminInvites,
   type AdminUsers,
@@ -418,15 +419,31 @@ function useAccountMutation<V>(fn: (s: Session, v: V) => Promise<{ user: User }>
   });
 }
 
+/**
+ * 再确认一次是本人的凭据：有密码的带 password；没密码、绑了 Google 的带刚重新登录拿到的
+ * Google ID token。既没密码也没绑 Google 的账号（命令行建的）服务器不设这道关，什么都不带。
+ * 老服务器不认识这几个字段，会直接忽略。
+ */
+export type Proof = { password?: string; id_token?: string };
+
+/** 绑定 Google。idToken 是要绑上来的那个账号；password 是再确认身份用的 */
 export function useLinkGoogle() {
-  return useAccountMutation((s, idToken: string) =>
-    request<{ user: User }>(s, '/me/google', { method: 'POST', body: { id_token: idToken } }),
+  return useAccountMutation((s, v: { idToken: string; password?: string }) =>
+    request<{ user: User }>(s, '/me/google', {
+      method: 'POST',
+      body: { id_token: v.idToken, ...(v.password ? { password: v.password } : {}) },
+    }),
   );
 }
 
+/** 解绑 Google（服务器要求先有密码）。老服务器没有带凭据的接口，退回老的 DELETE */
 export function useUnlinkGoogle() {
-  return useAccountMutation((s, _: void) =>
-    request<{ user: User }>(s, '/me/google', { method: 'DELETE' }),
+  return useAccountMutation((s, proof: Proof) =>
+    requestOrOld<{ user: User }>(
+      s,
+      { path: '/me/google/unlink', init: { method: 'POST', body: proof } },
+      { path: '/me/google', init: { method: 'DELETE' } },
+    ),
   );
 }
 
@@ -434,10 +451,10 @@ export function useUnlinkGoogle() {
 export function useSendEmailCode() {
   const s = useAuthed();
   return useMutation({
-    mutationFn: (email: string) =>
+    mutationFn: ({ email, ...proof }: { email: string } & Proof) =>
       request<{ sent: string; minutes: number }>(s, '/me/email', {
         method: 'POST',
-        body: { email },
+        body: { email, ...proof },
       }),
   });
 }
@@ -448,9 +465,14 @@ export function useVerifyEmail() {
   );
 }
 
+/** 解绑邮箱。老服务器没有带凭据的接口，退回老的 DELETE */
 export function useRemoveEmail() {
-  return useAccountMutation((s, _: void) =>
-    request<{ user: User }>(s, '/me/email', { method: 'DELETE' }),
+  return useAccountMutation((s, proof: Proof) =>
+    requestOrOld<{ user: User }>(
+      s,
+      { path: '/me/email/remove', init: { method: 'POST', body: proof } },
+      { path: '/me/email', init: { method: 'DELETE' } },
+    ),
   );
 }
 

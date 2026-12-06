@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
-import { ApiError, normalizeServerUrl, publicPost, request } from '@/lib/api';
+import { ApiError, normalizeServerUrl, publicPost, request, requestOrOld } from '@/lib/api';
 import { pinnedServer, serverUrlProblem } from '@/lib/server';
 
 const session = { serverUrl: 'https://example.test', token: 'tok' };
@@ -158,5 +158,40 @@ describe('请求', () => {
     stubFetch(() => ok({}));
     await request(session, '/me');
     expect(jest.getTimerCount()).toBe(0);
+  });
+});
+
+describe('新接口在老服务器上不存在时退回老接口', () => {
+  const next = { path: '/me/email/remove', init: { method: 'POST' as const, body: { password: 'pw' } } };
+  const old = { path: '/me/email', init: { method: 'DELETE' as const } };
+
+  test('新服务器：只打新接口，凭据在请求体里', async () => {
+    stubFetch(() => ok({ user: { name: 'dana' } }));
+    await requestOrOld(session, next, old);
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toBe('https://example.test/api/m/me/email/remove');
+    expect(calls[0][1].method).toBe('POST');
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({ password: 'pw' });
+  });
+
+  test('老服务器回 404 / 405：改打老的 DELETE', async () => {
+    for (const status of [404, 405]) {
+      stubFetch((url) => (url.endsWith('/remove') ? fail(status) : ok({ user: { name: 'dana' } })));
+      await requestOrOld(session, next, old);
+      expect(calls.map(([url, init]) => `${init.method} ${url.split('/api/m')[1]}`)).toEqual([
+        'POST /me/email/remove',
+        'DELETE /me/email',
+      ]);
+    }
+  });
+
+  test('密码不对（400）照常抛，带着服务器给的 code，不退回老接口', async () => {
+    stubFetch(() => fail(400, { detail: '密码不对', code: 'reauth_failed' }));
+    await expect(requestOrOld(session, next, old)).rejects.toMatchObject({
+      status: 400,
+      code: 'reauth_failed',
+      message: '密码不对',
+    });
+    expect(calls).toHaveLength(1);
   });
 });

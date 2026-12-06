@@ -522,3 +522,21 @@ export async function request<T>(
   }
   return (await res.json()) as T;
 }
+
+/**
+ * 先试新接口；服务器还没有它（404 / 405，老版本的服务器）就退回老的那个请求。
+ * 别的错（密码不对、限流、没网）照常抛，不退回。
+ */
+export async function requestOrOld<T>(
+  session: Session,
+  next: { path: string; init: Parameters<typeof request>[2] },
+  old: { path: string; init: Parameters<typeof request>[2] },
+): Promise<T> {
+  try {
+    return await request<T>(session, next.path, next.init);
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 404 || e.status === 405))
+      return request<T>(session, old.path, old.init);
+    throw e;
+  }
+}
