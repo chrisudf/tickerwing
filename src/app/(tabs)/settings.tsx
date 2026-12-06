@@ -9,17 +9,24 @@ import { TimeField } from '@/components/time-field';
 import { Button, Card, Divider, SectionTitle, T } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import type { NotifyPrefs, Quiet } from '@/lib/api';
+import type { NotifyPrefs, Quiet, User } from '@/lib/api';
 import { scanLine } from '@/lib/format';
+import { GoogleCancelled, googleAvailable, googleIdToken } from '@/lib/google';
 import { pushAvailability } from '@/lib/push';
 import {
+  useAuthConfig,
   useChangePassword,
   useDeleteAccount,
+  useLinkGoogle,
   useMe,
   useNotify,
+  useRemoveEmail,
   useSaveNotifyPrefs,
+  useSendEmailCode,
   useThisDeviceRegistered,
   useTogglePush,
+  useUnlinkGoogle,
+  useVerifyEmail,
   useWatchlist,
 } from '@/lib/queries';
 import { useSession } from '@/lib/session';
@@ -46,8 +53,10 @@ export default function SettingsScreen() {
           <Line label="服务器" value={session?.serverUrl ?? '—'} />
           <Divider />
           <Line label="数据" value={scanLine(me.data?.scan)} />
-          {me.data ? <AccountActions hasPassword={me.data.user.has_password} /> : null}
+          {me.data ? <AccountActions user={me.data.user} /> : null}
         </Card>
+
+        {me.data ? <LoginMethods user={me.data.user} /> : null}
 
         {me.data?.user.is_owner ? (
           <Card>
@@ -122,21 +131,29 @@ export default function SettingsScreen() {
   );
 }
 
-/** 改密码和删除账号。两件事都要先输一次现在的密码。 */
-function AccountActions({ hasPassword }: { hasPassword: boolean }) {
+/** 改密码（没密码的 Google 用户是「设密码」）和删除账号：都要先确认一次是本人 */
+function AccountActions({ user }: { user: User }) {
   const theme = useTheme();
   const { forget } = useSession();
+  const config = useAuthConfig();
   const [open, setOpen] = useState<'password' | 'delete' | null>(null);
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [done, setDone] = useState<string | null>(null);
+  const [googleError, setGoogleError] = useState<string | null>(null);
   const changePassword = useChangePassword();
   const deleteAccount = useDeleteAccount();
+  const hasPassword = user.has_password;
+  const webClientId = config.data?.google_client_id;
+  // 没密码的人只能靠绑定的 Google 账号确认身份
+  const viaGoogle = !hasPassword && !!user.google && !!webClientId && googleAvailable();
 
-  if (!hasPassword) {
+  if (!hasPassword && !viaGoogle) {
     return (
       <T variant="small" color="textMuted">
-        这个账号是在服务器上用命令行建的，没有密码；改密码和删除账号也在服务器上做。
+        {user.google
+          ? '这个账号用 Google 注册、没有密码；这个版本的 app 用不了 Google 确认，改密码和删除账号要换新版 app。'
+          : '这个账号是在服务器上用命令行建的，没有密码；改密码和删除账号也在服务器上做。'}
       </T>
     );
   }
@@ -146,8 +163,19 @@ function AccountActions({ hasPassword }: { hasPassword: boolean }) {
     setCurrent('');
     setNext('');
     setDone(null);
+    setGoogleError(null);
     changePassword.reset();
     deleteAccount.reset();
+  };
+  /** 没密码的人：先弹 Google 选账号拿 ID token 当凭据；取消了什么都不做 */
+  const withGoogle = async (run: (idToken: string) => void) => {
+    setGoogleError(null);
+    try {
+      run(await googleIdToken(webClientId!));
+    } catch (e) {
+      if (!(e instanceof GoogleCancelled))
+        setGoogleError(e instanceof Error ? e.message : 'Google 确认失败');
+    }
   };
   const input = [
     styles.textInput,
@@ -177,6 +205,16 @@ function AccountActions({ hasPassword }: { hasPassword: boolean }) {
       accessibilityLabel={label}
     />
   );
+  const passwordDone = {
+    onSuccess: () => {
+      setOpen(null);
+      setDone(
+        hasPassword
+          ? '密码改好了。别的设备要用新密码重新登录。'
+          : '密码设好了，以后也能用用户名和密码登录。',
+      );
+    },
+  };
 
   return (
     <>
@@ -184,10 +222,10 @@ function AccountActions({ hasPassword }: { hasPassword: boolean }) {
       <View style={styles.actions}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="修改密码"
+          accessibilityLabel={hasPassword ? '修改密码' : '设置密码'}
           onPress={() => toggle('password')}
           hitSlop={8}>
-          <T color="accent">修改密码</T>
+          <T color="accent">{hasPassword ? '修改密码' : '设置密码'}</T>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -201,23 +239,25 @@ function AccountActions({ hasPassword }: { hasPassword: boolean }) {
 
       {open === 'password' ? (
         <View style={styles.form}>
-          {passwordField('现在的密码', current, setCurrent)}
+          {hasPassword ? passwordField('现在的密码', current, setCurrent) : null}
           {passwordField('新密码（至少 8 位）', next, setNext, true)}
+          {!hasPassword ? (
+            <T variant="small" color="textMuted">
+              你是用 Google 注册的，还没有密码：点下面的按钮用 Google 确认一次是本人。
+            </T>
+          ) : null}
           {changePassword.error ? <T color="down">{changePassword.error.message}</T> : null}
+          {googleError ? <T color="down">{googleError}</T> : null}
           <Button
-            title="改密码"
+            title={hasPassword ? '改密码' : '用 Google 确认并设密码'}
             busy={changePassword.isPending}
-            disabled={!current || next.length < 8}
+            disabled={(hasPassword && !current) || next.length < 8}
             onPress={() =>
-              changePassword.mutate(
-                { old: current, new: next },
-                {
-                  onSuccess: () => {
-                    setOpen(null);
-                    setDone('密码改好了。别的设备要用新密码重新登录。');
-                  },
-                },
-              )
+              hasPassword
+                ? changePassword.mutate({ old: current, new: next }, passwordDone)
+                : void withGoogle((idToken) =>
+                    changePassword.mutate({ new: next, id_token: idToken }, passwordDone),
+                  )
             }
           />
         </View>
@@ -228,19 +268,183 @@ function AccountActions({ hasPassword }: { hasPassword: boolean }) {
           <T color="textSecondary">
             删除后不能恢复：你的名单、自己填的价值区、通知设置和登记的设备都会从服务器上删掉。
           </T>
-          {passwordField('输入密码确认', current, setCurrent)}
+          {hasPassword ? passwordField('输入密码确认', current, setCurrent) : null}
           {deleteAccount.error ? <T color="down">{deleteAccount.error.message}</T> : null}
+          {googleError ? <T color="down">{googleError}</T> : null}
           <Button
-            title="永久删除账号"
+            title={hasPassword ? '永久删除账号' : '用 Google 确认并永久删除'}
             kind="danger"
             busy={deleteAccount.isPending}
-            disabled={!current}
+            disabled={hasPassword && !current}
             // 服务器上已经删干净了，本机只要清掉登录信息
-            onPress={() => deleteAccount.mutate(current, { onSuccess: () => void forget() })}
+            onPress={() =>
+              hasPassword
+                ? deleteAccount.mutate({ password: current }, { onSuccess: () => void forget() })
+                : void withGoogle((idToken) =>
+                    deleteAccount.mutate({ id_token: idToken }, { onSuccess: () => void forget() }),
+                  )
+            }
           />
         </View>
       ) : null}
     </>
+  );
+}
+
+/** 登录方式：绑定 Google（一点就登录）、绑定邮箱（忘了密码发重置码到这里） */
+function LoginMethods({ user }: { user: User }) {
+  const theme = useTheme();
+  const config = useAuthConfig();
+  const linkGoogle = useLinkGoogle();
+  const unlinkGoogle = useUnlinkGoogle();
+  const sendCode = useSendEmailCode();
+  const verifyEmail = useVerifyEmail();
+  const removeEmail = useRemoveEmail();
+  const [googleError, setGoogleError] = useState<string | null>(null);
+  const [emailOpen, setEmailOpen] = useState(false);
+  const [email, setEmail] = useState('');
+  const [code, setCode] = useState('');
+  // 老服务器不回这两个字段：整块不显示
+  if (user.email === undefined || !config.data) return null;
+  const webClientId = config.data.google_client_id;
+  const googleOK = !!webClientId && googleAvailable();
+  const mail = config.data.mail;
+  if (!googleOK && !user.google && !mail && !user.email) return null;
+
+  const bindGoogle = async () => {
+    setGoogleError(null);
+    try {
+      linkGoogle.mutate(await googleIdToken(webClientId!));
+    } catch (e) {
+      if (!(e instanceof GoogleCancelled))
+        setGoogleError(e instanceof Error ? e.message : 'Google 绑定失败');
+    }
+  };
+  const input = [
+    styles.textInput,
+    { color: theme.text, backgroundColor: theme.background, borderColor: theme.border },
+  ];
+  const googleErr = googleError ?? linkGoogle.error?.message ?? unlinkGoogle.error?.message;
+  const emailErr =
+    sendCode.error?.message ?? verifyEmail.error?.message ?? removeEmail.error?.message;
+
+  return (
+    <Card>
+      <SectionTitle>登录方式</SectionTitle>
+      {googleOK || user.google ? (
+        <View style={styles.methodRow}>
+          <View style={styles.methodLine}>
+            <Line label="Google" value={user.google ?? '未绑定'} />
+          </View>
+          {user.google ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="解绑 Google"
+              onPress={() => unlinkGoogle.mutate()}
+              hitSlop={8}>
+              <T color="textSecondary">解绑</T>
+            </Pressable>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="绑定 Google"
+              onPress={bindGoogle}
+              hitSlop={8}>
+              <T color="accent">绑定</T>
+            </Pressable>
+          )}
+        </View>
+      ) : null}
+      {googleErr ? <T color="down">{googleErr}</T> : null}
+      {mail || user.email ? (
+        <>
+          <Divider />
+          <View style={styles.methodRow}>
+            <View style={styles.methodLine}>
+              <Line label="邮箱" value={user.email ?? '未绑定'} />
+            </View>
+            {user.email ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="解绑邮箱"
+                onPress={() => removeEmail.mutate()}
+                hitSlop={8}>
+                <T color="textSecondary">解绑</T>
+              </Pressable>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="绑定邮箱"
+                onPress={() => {
+                  setEmailOpen(!emailOpen);
+                  sendCode.reset();
+                  verifyEmail.reset();
+                  setCode('');
+                }}
+                hitSlop={8}>
+                <T color="accent">绑定</T>
+              </Pressable>
+            )}
+          </View>
+        </>
+      ) : null}
+      {emailOpen && !user.email ? (
+        <View style={styles.form}>
+          <TextInput
+            style={input}
+            value={email}
+            onChangeText={setEmail}
+            placeholder="邮箱地址"
+            placeholderTextColor={theme.textMuted}
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="email"
+            textContentType="emailAddress"
+            accessibilityLabel="邮箱地址"
+          />
+          <Button
+            title={sendCode.data ? '重新发送验证码' : '发送验证码'}
+            kind="secondary"
+            busy={sendCode.isPending}
+            disabled={!email.includes('@')}
+            onPress={() => sendCode.mutate(email.trim())}
+          />
+          {sendCode.data ? (
+            <>
+              <T variant="small" color="textMuted">
+                {`验证码已发到 ${sendCode.data.sent}，${sendCode.data.minutes} 分钟内有效（也看看垃圾邮件）。`}
+              </T>
+              <TextInput
+                style={input}
+                value={code}
+                onChangeText={setCode}
+                placeholder="6 位验证码"
+                placeholderTextColor={theme.textMuted}
+                keyboardType="number-pad"
+                autoComplete="one-time-code"
+                textContentType="oneTimeCode"
+                accessibilityLabel="验证码"
+              />
+              <Button
+                title="确认绑定"
+                busy={verifyEmail.isPending}
+                disabled={code.trim().length < 6}
+                onPress={() =>
+                  verifyEmail.mutate(code.trim(), { onSuccess: () => setEmailOpen(false) })
+                }
+              />
+            </>
+          ) : null}
+        </View>
+      ) : null}
+      {emailErr ? <T color="down">{emailErr}</T> : null}
+      <T variant="small" color="textMuted">
+        {
+          '绑了 Google 以后，登录页点「用 Google 登录」就能进来；绑了邮箱，忘了密码可以自己发重置码。'
+        }
+      </T>
+    </Card>
   );
 }
 
@@ -446,6 +650,8 @@ const styles = StyleSheet.create({
   link: { paddingTop: Spacing.one },
   actions: { flexDirection: 'row', gap: Spacing.four },
   form: { gap: Spacing.two },
+  methodRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
+  methodLine: { flex: 1 },
   textInput: {
     minHeight: 44,
     borderWidth: StyleSheet.hairlineWidth,
