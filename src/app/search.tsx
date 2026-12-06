@@ -4,7 +4,14 @@
  */
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native';
 
 import { TickerIcon } from '@/components/ticker-icon';
 import { Card, Divider, T } from '@/components/ui';
@@ -50,7 +57,10 @@ export default function SearchScreen() {
       contentInsetAdjustmentBehavior="automatic">
       <View style={styles.inputRow}>
         <TextInput
-          style={[styles.input, { color: theme.text, backgroundColor: theme.card, borderColor: theme.border }]}
+          style={[
+            styles.input,
+            { color: theme.text, backgroundColor: theme.card, borderColor: theme.border },
+          ]}
           value={text}
           onChangeText={setText}
           placeholder="代码或公司名"
@@ -78,25 +88,10 @@ export default function SearchScreen() {
 
       {direct || results.length ? (
         <Card style={[styles.list, waiting && results.length ? styles.waiting : null]}>
-          {direct ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`直接打开 ${direct}`}
-              onPress={() => open(direct)}
-              style={styles.row}>
-              <TickerIcon ticker={direct} size={36} />
-              <View style={styles.rowText}>
-                <T variant="bodyBold">{direct}</T>
-                <T variant="small" color="textMuted">
-                  按代码直接打开
-                </T>
-              </View>
-              <T color="textMuted">›</T>
-            </Pressable>
-          ) : null}
+          {/* 搜到的在前；「按代码直接打开」垫在最后，搜不到时它是唯一的一行 */}
           {results.map((r, i) => (
             <View key={r.ticker}>
-              {i > 0 || direct ? <Divider /> : null}
+              {i > 0 ? <Divider /> : null}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`${r.ticker} ${r.name ?? ''}`}
@@ -120,6 +115,25 @@ export default function SearchScreen() {
               </Pressable>
             </View>
           ))}
+          {direct ? (
+            <>
+              {results.length ? <Divider /> : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`直接打开 ${direct}`}
+                onPress={() => open(direct)}
+                style={styles.row}>
+                <TickerIcon ticker={direct} size={36} />
+                <View style={styles.rowText}>
+                  <T variant="bodyBold">{direct}</T>
+                  <T variant="small" color="textMuted">
+                    按代码直接打开
+                  </T>
+                </View>
+                <T color="textMuted">›</T>
+              </Pressable>
+            </>
+          ) : null}
         </Card>
       ) : null}
     </ScrollView>

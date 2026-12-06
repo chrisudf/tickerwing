@@ -42,6 +42,9 @@ describe('找股票', () => {
     expect(directTicker('苹果', [])).toBeNull();
     expect(directTicker('', [])).toBeNull();
     expect(directTicker('TOOLONGTICKER', [])).toBeNull();
+    // 公司名整个是字母，但不是代码的长度：不当成代码
+    expect(directTicker('palantir', [])).toBeNull();
+    expect(directTicker('bf-b', [])).toBe('BF-B');
   });
 
   test('加入 / 移出名单：加的放最后，重复加和移不存在的都不变', () => {

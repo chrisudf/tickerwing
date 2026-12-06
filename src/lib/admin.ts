@@ -81,3 +81,12 @@ export function sessionLine(s: LoginSession, nowSec: number): string {
 export function needsReauth(e: unknown): boolean {
   return e instanceof ApiError && e.status === 403 && e.code === 'reauth_required';
 }
+
+/**
+ * 管理页里一个操作没成功时，写在那一行下面的话。要先确认身份的那种，输入框在页面最上面，
+ * 这里只指过去；服务器那句是写给还没有这张卡片的老版本看的。
+ */
+export function adminError(e: unknown): string {
+  if (needsReauth(e)) return '先在这一页最上面确认是你本人，再点一次。';
+  return e instanceof Error && e.message ? e.message : '没成功，再试一次';
+}

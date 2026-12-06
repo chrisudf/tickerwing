@@ -17,6 +17,7 @@ import { Button, Card, Divider, Placeholder, SectionTitle, T } from '@/component
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
+  adminError,
   ago,
   canSwitchPermanence,
   groupCode,
@@ -70,8 +71,11 @@ export default function AdminScreen() {
   useEffect(
     () =>
       qc.getMutationCache().subscribe((event) => {
-        if (event.type !== 'updated' || event.mutation.state.status !== 'error') return;
-        if (!needsReauth(event.mutation.state.error)) return;
+        if (event.type !== 'updated') return;
+        const { status, error } = event.mutation.state;
+        // 确认完以后再点的那一次成功了：「再点一次」那句话撤掉
+        if (status === 'success') setReauth((cur) => (cur === 'done' ? null : cur));
+        if (status !== 'error' || !needsReauth(error)) return;
         setReauth('needed');
         scrollRef.current?.scrollTo({ y: 0, animated: true });
       }),
@@ -239,7 +243,7 @@ function InvitesCard() {
           />
         </View>
       ) : null}
-      {create.error ? <T color="down">{create.error.message}</T> : null}
+      {create.error ? <T color="down">{adminError(create.error)}</T> : null}
       <Button
         title="生成邀请码"
         busy={create.isPending}
@@ -274,7 +278,7 @@ function InvitesCard() {
       ) : null}
 
       {invites.error ? <T color="down">{invites.error.message}</T> : null}
-      {setPermanent.error ? <T color="down">{setPermanent.error.message}</T> : null}
+      {setPermanent.error ? <T color="down">{adminError(setPermanent.error)}</T> : null}
       {invites.data?.invites.map((inv) => {
         const st = inviteState(inv, now());
         return (
@@ -327,7 +331,7 @@ function InvitesCard() {
           </View>
         );
       })}
-      {revoke.error ? <T color="down">{revoke.error.message}</T> : null}
+      {revoke.error ? <T color="down">{adminError(revoke.error)}</T> : null}
     </Card>
   );
 }
@@ -488,10 +492,10 @@ function UserRow({ user, expanded, onToggle }: { user: AdminUser; expanded: bool
               </>
             ) : null}
           </View>
-          {resetCode.error ? <T color="down">{resetCode.error.message}</T> : null}
-          {signOut.error ? <T color="down">{signOut.error.message}</T> : null}
-          {disable.error ? <T color="down">{disable.error.message}</T> : null}
-          {remove.error ? <T color="down">{remove.error.message}</T> : null}
+          {resetCode.error ? <T color="down">{adminError(resetCode.error)}</T> : null}
+          {signOut.error ? <T color="down">{adminError(signOut.error)}</T> : null}
+          {disable.error ? <T color="down">{adminError(disable.error)}</T> : null}
+          {remove.error ? <T color="down">{adminError(remove.error)}</T> : null}
           {done ? <T color="textSecondary">{done}</T> : null}
           {code ? (
             <OneTimeCode

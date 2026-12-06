@@ -24,13 +24,17 @@ export function parseSearch(body: unknown): CompanySearch {
   return { results, table_loaded: b.table_loaded !== false, supported: true };
 }
 
+/** 美股代码的常见写法：1–5 个字母，可以带一个类别后缀（BRK.B、BF-B）。比 TICKER_RE 严 */
+const DIRECT_RE = /^[A-Z]{1,5}([.\-][A-Z]{1,2})?$/;
+
 /**
  * 输入本身像一个代码、而结果里没有这一只：给一行「直接打开 XXX」。
  * 服务器的表不全（没加载、不支持搜索、刚上市的票）时，这是唯一的路。
+ * 只认美股代码的常见写法：不然打公司名（palantir）时也会冒出一行「打开 PALANTIR」。
  */
 export function directTicker(raw: string, results: CompanyHit[]): string | null {
   const t = raw.trim().toUpperCase();
-  if (!TICKER_RE.test(t)) return null;
+  if (!DIRECT_RE.test(t)) return null;
   const same = (x: string) => x.replace(/[.\-]/g, '') === t.replace(/[.\-]/g, '');
   return results.some((r) => same(r.ticker.toUpperCase())) ? null : t;
 }

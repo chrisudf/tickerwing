@@ -1,6 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 
 import {
+  adminError,
   ago,
   canSwitchPermanence,
   groupCode,
@@ -102,5 +103,13 @@ describe('登录设备和确认身份', () => {
     expect(needsReauth(new ApiError(400, '要带密码', 'reauth_required'))).toBe(false);
     expect(needsReauth(new ApiError(403, '只有管理员能用'))).toBe(false);
     expect(needsReauth(new Error('没网'))).toBe(false);
+  });
+
+  test('要确认身份的操作：那一行下面只指到页面顶上的卡片，别的错照服务器说的写', () => {
+    expect(adminError(new ApiError(403, '把 app 更新到最新版', 'reauth_required'))).toBe(
+      '先在这一页最上面确认是你本人，再点一次。',
+    );
+    expect(adminError(new ApiError(400, '不能停用管理员'))).toBe('不能停用管理员');
+    expect(adminError(null)).toBe('没成功，再试一次');
   });
 });

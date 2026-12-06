@@ -1,5 +1,5 @@
 import { TabList, TabSlot, TabTrigger, Tabs, type TabTriggerSlotProps } from 'expo-router/ui';
-import { Pressable, StyleSheet, View, type PressableProps } from 'react-native';
+import { Pressable, StyleSheet, useWindowDimensions, View, type PressableProps } from 'react-native';
 
 import { T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing, WebTabBarHeight } from '@/constants/theme';
@@ -10,27 +10,32 @@ import { useFeedUnread } from '@/lib/queries';
 export default function AppTabs() {
   const theme = useTheme();
   const unread = useFeedUnread();
+  // 内容区最宽 MaxContentWidth、居中：顶栏的按钮跟着内容区的左边对齐
+  const { width } = useWindowDimensions();
+  const side = Math.max(0, (width - MaxContentWidth) / 2) + Spacing.three;
   return (
     <Tabs>
       <TabSlot style={{ height: '100%' }} />
+      {/*
+        TabTrigger 必须直接放在 TabList（asChild 时是它的那一个子元素）下面：expo-router 只往下找这一层，
+        中间再包一层 View 它就一个 tab 都找不到，顶栏点了没反应。
+      */}
       <TabList asChild>
         {/* asChild 的子元素不接受样式数组，要先拍平 */}
         <View
           style={StyleSheet.flatten([
             styles.bar,
-            { backgroundColor: theme.background, borderColor: theme.border },
+            { backgroundColor: theme.background, borderColor: theme.border, paddingHorizontal: side },
           ])}>
-          <View style={styles.inner}>
-            <TabTrigger name="index" href="/" asChild>
-              <TabButton>自选</TabButton>
-            </TabTrigger>
-            <TabTrigger name="feed" href="/feed" asChild>
-              <TabButton>{unread > 0 ? `动态 ${unread > 99 ? '99+' : unread}` : '动态'}</TabButton>
-            </TabTrigger>
-            <TabTrigger name="settings" href="/settings" asChild>
-              <TabButton>设置</TabButton>
-            </TabTrigger>
-          </View>
+          <TabTrigger name="index" href="/" asChild>
+            <TabButton>自选</TabButton>
+          </TabTrigger>
+          <TabTrigger name="feed" href="/feed" asChild>
+            <TabButton>{unread > 0 ? `动态 ${unread > 99 ? '99+' : unread}` : '动态'}</TabButton>
+          </TabTrigger>
+          <TabTrigger name="settings" href="/settings" asChild>
+            <TabButton>设置</TabButton>
+          </TabTrigger>
         </View>
       </TabList>
     </Tabs>
@@ -59,16 +64,12 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     height: WebTabBarHeight,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  inner: {
     flexDirection: 'row',
+    alignItems: 'center',
+    // TabList 自带 space-between，这里要盖掉
+    justifyContent: 'flex-start',
     gap: Spacing.two,
-    width: '100%',
-    maxWidth: MaxContentWidth,
-    paddingHorizontal: Spacing.three,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   button: {
     paddingVertical: Spacing.two,
