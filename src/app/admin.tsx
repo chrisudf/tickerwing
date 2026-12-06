@@ -14,7 +14,15 @@ import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { Button, Card, Divider, Placeholder, SectionTitle, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import { ago, groupCode, inviteMessage, inviteState, resetMessage } from '@/lib/admin';
+import {
+  ago,
+  canSwitchPermanence,
+  groupCode,
+  inviteMessage,
+  inviteState,
+  resetMessage,
+  serverSupportsPermanent,
+} from '@/lib/admin';
 import type { AdminInvite, AdminUser, ResetCode } from '@/lib/api';
 import {
   useAdminInvites,
@@ -93,6 +101,9 @@ function InvitesCard() {
   const [fresh, setFresh] = useState<AdminInvite | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const days = invites.data?.days ?? 30;
+  const supportsPermanent = serverSupportsPermanent(invites.data?.invites);
+  // 刚生成的码是不是要的永久：老服务器会忽略 permanent，回来的是按天过期的码
+  const [askedPermanent, setAskedPermanent] = useState(false);
 
   return (
     <Card>
@@ -109,30 +120,33 @@ function InvitesCard() {
         maxLength={60}
         accessibilityLabel="邀请码备注"
       />
-      <View style={styles.row}>
-        <View style={styles.rowText}>
-          <T>永久有效</T>
-          <T variant="small" color="textMuted">
-            不过期，但仍然只能注册一个账号
-          </T>
+      {supportsPermanent ? (
+        <View style={styles.row}>
+          <View style={styles.rowText}>
+            <T>永久有效</T>
+            <T variant="small" color="textMuted">
+              不过期，但仍然只能注册一个账号
+            </T>
+          </View>
+          <Switch
+            accessibilityLabel="永久有效"
+            value={permanent}
+            onValueChange={setPermanentNew}
+            trackColor={{ true: theme.accent, false: theme.backgroundSelected }}
+          />
         </View>
-        <Switch
-          accessibilityLabel="永久有效"
-          value={permanent}
-          onValueChange={setPermanentNew}
-          trackColor={{ true: theme.accent, false: theme.backgroundSelected }}
-        />
-      </View>
+      ) : null}
       {create.error ? <T color="down">{create.error.message}</T> : null}
       <Button
         title="生成邀请码"
         busy={create.isPending}
         onPress={() =>
           create.mutate(
-            { note, permanent },
+            { note, permanent: supportsPermanent && permanent },
             {
               onSuccess: (inv) => {
                 setFresh(inv);
+                setAskedPermanent(supportsPermanent && permanent);
                 setNote('');
                 setPermanentNew(false);
               },
@@ -140,6 +154,9 @@ function InvitesCard() {
           )
         }
       />
+      {fresh?.code && askedPermanent && !fresh.permanent ? (
+        <T color="down">服务器还不支持永久码，这个码是 {days} 天内有效的。</T>
+      ) : null}
       {fresh?.code ? (
         <OneTimeCode
           code={fresh.code}
@@ -162,7 +179,7 @@ function InvitesCard() {
                   {st.label}
                 </T>
               </View>
-              {st.open && confirming !== inv.id && inv.permanent !== undefined ? (
+              {canSwitchPermanence(inv) && confirming !== inv.id ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={inv.permanent ? `邀请码 ${inv.note} 改成 ${days} 天` : `邀请码 ${inv.note} 改成永久`}

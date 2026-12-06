@@ -11,6 +11,16 @@ export function inviteState(inv: AdminInvite, nowSec: number): { label: string; 
   return { label: `未用 · ${shortDate(inv.expires)} 到期`, open: true };
 }
 
+/** 服务器认不认永久码：列表里有 permanent 字段就认；列表是空的看不出来，先当认（生成后再核对） */
+export function serverSupportsPermanent(invites: AdminInvite[] | undefined): boolean {
+  return !invites?.length || invites.some((i) => i.permanent !== undefined);
+}
+
+/** 能不能在永久和按天之间切换：只看用没用过（过期了的也能改成永久救回来），老服务器不给字段就不显示 */
+export function canSwitchPermanence(inv: AdminInvite): boolean {
+  return !inv.used_by && inv.permanent !== undefined;
+}
+
 /** 「刚刚 / 3 小时前 / 5 天前」；null = 从没用过 */
 export function ago(ts: number | null, nowSec: number): string {
   if (ts == null) return '从没登录';

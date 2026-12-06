@@ -1,6 +1,14 @@
 import { describe, expect, test } from '@jest/globals';
 
-import { ago, groupCode, inviteMessage, inviteState, resetMessage } from '@/lib/admin';
+import {
+  ago,
+  canSwitchPermanence,
+  groupCode,
+  inviteMessage,
+  inviteState,
+  resetMessage,
+  serverSupportsPermanent,
+} from '@/lib/admin';
 import type { AdminInvite } from '@/lib/api';
 
 const NOW = 1_800_000_000;
@@ -29,6 +37,21 @@ describe('管理页', () => {
       label: '已用 · mom',
       open: false,
     });
+  });
+
+  test('永久 / 按天切换：没用过的都能切（过期的也能救回来），用过的和老服务器不行', () => {
+    expect(canSwitchPermanence(inv({ permanent: false }))).toBe(true);
+    expect(canSwitchPermanence(inv({ permanent: false, expires: NOW - 1 }))).toBe(true);
+    expect(canSwitchPermanence(inv({ permanent: true }))).toBe(true);
+    expect(canSwitchPermanence(inv({ permanent: true, used_by: 'mom', used_at: NOW }))).toBe(false);
+    expect(canSwitchPermanence(inv())).toBe(false); // 老服务器没有 permanent 字段
+  });
+
+  test('服务器认不认永久码', () => {
+    expect(serverSupportsPermanent(undefined)).toBe(true);
+    expect(serverSupportsPermanent([])).toBe(true);
+    expect(serverSupportsPermanent([inv(), inv({ permanent: false })])).toBe(true);
+    expect(serverSupportsPermanent([inv(), inv()])).toBe(false);
   });
 
   test('最近活跃的说法', () => {
