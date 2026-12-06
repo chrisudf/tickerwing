@@ -1,7 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import { Link, useIsFocused, useRouter } from 'expo-router';
-import { useEffect, useRef } from 'react';
-import { Platform, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
+import { memo, useEffect, useRef } from 'react';
+import { Platform, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import Animated, {
   interpolateColor,
   useAnimatedRef,
@@ -28,8 +28,9 @@ import {
   shortDate,
   signedPct,
 } from '@/lib/format';
-import { tick, usableQuotes, withQuote, type LiveRow } from '@/lib/live';
+import { sameLiveRow, tick, usableQuotes, withQuote, type LiveRow } from '@/lib/live';
 import { riskView } from '@/lib/risk';
+import { arrange, SORTS, useWatchlistView, type WatchlistView } from '@/lib/sorting';
 import { stateView } from '@/lib/state';
 import { useQuotes, useReorderWatchlist, useWatchlist } from '@/lib/queries';
 import { useQuoteStream, type StreamState } from '@/lib/stream';
@@ -48,10 +49,16 @@ export default function WatchlistScreen() {
   const quotes = useQuotes(tickers, focused && !stream.connected);
   const failed = !!quotes.error && !stream.connected;
   const shown = usableQuotes(quotes.data, quotes.dataUpdatedAt, failed);
+  const [view, setView] = useWatchlistView();
 
   if (isPending) return <Placeholder loading />;
   if (!data)
     return <Placeholder message={error?.message ?? '读取失败'} onRetry={() => void refetch()} />;
+
+  const live = data.rows.map((r) => withQuote(r, shown?.[r.ticker]));
+  const rows = arrange(live, view);
+  // 只有「我的顺序、不筛选」时列表就是服务器上那份名单，拖动才有意义
+  const canDrag = view.sort === 'manual' && view.filter === 'all';
 
   return (
     <TabScreen>
@@ -73,6 +80,7 @@ export default function WatchlistScreen() {
           live={liveLine(shown, !!quotes.data, quotes.dataUpdatedAt, failed, stream)}
         />
         <EmailNudge />
+        {data.rows.length > 1 ? <ViewBar view={view} onChange={setView} /> : null}
         {reorder.error ? (
           <T variant="small" color="down">
             新顺序没存上：{reorder.error.message}
@@ -80,14 +88,19 @@ export default function WatchlistScreen() {
         ) : null}
         {data.rows.length === 0 ? (
           <T color="textSecondary">名单是空的。</T>
+        ) : rows.length === 0 ? (
+          <T color="textSecondary" style={styles.hint}>
+            现在没有票在价值区里或接近价值区。
+          </T>
         ) : (
           <>
             <Sortable.Grid
               columns={1}
-              data={data.rows.map((r) => withQuote(r, shown?.[r.ticker]))}
+              data={rows}
               keyExtractor={(r) => r.ticker}
-              renderItem={({ item }) => <WatchRow row={item} />}
+              renderItem={({ item }) => <WatchRow row={item} canDrag={canDrag} />}
               scrollableRef={scrollRef}
+              sortEnabled={canDrag}
               overDrag="vertical"
               dragActivationDelay={250}
               activeItemScale={1.02}
@@ -98,16 +111,62 @@ export default function WatchlistScreen() {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
               }}
               onDragEnd={({ data: next, fromIndex, toIndex }) => {
-                if (fromIndex !== toIndex) reorder.mutate(next.map((r) => r.ticker));
+                if (canDrag && fromIndex !== toIndex) reorder.mutate(next.map((r) => r.ticker));
               }}
             />
             <T variant="meta" color="textMuted" style={styles.hint}>
-              长按一行，拖动排序
+              {canDrag ? '长按一行，拖动排序' : '切回「我的顺序」、不筛选时，才能长按拖动排序'}
             </T>
           </>
         )}
       </Animated.ScrollView>
     </TabScreen>
+  );
+}
+
+/** 排序和筛选的一排小按钮，横着能滑。排序是单选；「区内和接近」是开关。 */
+function ViewBar({
+  view,
+  onChange,
+}: {
+  view: WatchlistView;
+  onChange: (next: Partial<WatchlistView>) => void;
+}) {
+  const theme = useTheme();
+  const chip = (label: string, selected: boolean, onPress: () => void, a11y: string) => (
+    <Pressable
+      key={label}
+      accessibilityRole="button"
+      accessibilityLabel={a11y}
+      accessibilityState={{ selected }}
+      onPress={onPress}
+      hitSlop={4}
+      style={[
+        styles.chip,
+        { backgroundColor: selected ? theme.text : theme.backgroundElement },
+      ]}>
+      <T variant="small" style={{ color: selected ? theme.background : theme.textSecondary }}>
+        {label}
+      </T>
+    </Pressable>
+  );
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      style={styles.viewBar}
+      contentContainerStyle={styles.viewBarContent}>
+      {chip(
+        '区内和接近',
+        view.filter === 'zone',
+        () => onChange({ filter: view.filter === 'zone' ? 'all' : 'zone' }),
+        '只看在价值区里或接近价值区的',
+      )}
+      <View style={[styles.viewBarRule, { backgroundColor: theme.border }]} />
+      {SORTS.map((s) =>
+        chip(s.label, view.sort === s.key, () => onChange({ sort: s.key }), `按${s.label}排序`),
+      )}
+    </ScrollView>
   );
 }
 
@@ -190,8 +249,9 @@ function RegimeStrip({ regime }: { regime: Regime }) {
 /**
  * 列表的一行。点一下进个股页，长按后可以拖着换位置（手势由 Sortable 接管，
  * 所以这里不用 Pressable / Link：它们和拖动手势抢，拖完松手会被当成一次点击）。
+ * 包了 memo：这一行画出来的东西没变就不重画（比较见 lib/live.ts 的 sameLiveRow）。
  */
-function WatchRow({ row }: { row: LiveRow }) {
+const WatchRow = memo(function WatchRow({ row, canDrag }: { row: LiveRow; canDrag: boolean }) {
   const theme = useTheme();
   const router = useRouter();
   const { activationAnimationProgress } = useItemContext();
@@ -250,7 +310,7 @@ function WatchRow({ row }: { row: LiveRow }) {
       accessible
       accessibilityRole="button"
       accessibilityLabel={`${row.ticker} 详情${riskLine && rv ? `，风险${rv.label}：${rv.lit}` : ''}`}
-      accessibilityHint="长按可以拖动排序"
+      accessibilityHint={canDrag ? '长按可以拖动排序' : undefined}
       onAccessibilityTap={open}>
       <Animated.View style={[styles.row, surface]}>
         <TickerIcon ticker={row.ticker} size={ICON} />
@@ -319,6 +379,11 @@ function WatchRow({ row }: { row: LiveRow }) {
       <Animated.View style={[styles.rule, { backgroundColor: theme.border }, rule]} />
     </Sortable.Touchable>
   );
+}, sameRowProps);
+
+/** 行没变就不重画：每秒来一次报价，通常只有几只票的价在动 */
+function sameRowProps(a: { row: LiveRow; canDrag: boolean }, b: { row: LiveRow; canDrag: boolean }) {
+  return a.canDrag === b.canDrag && sameLiveRow(a.row, b.row);
 }
 
 /** 现价：比上一次高闪一下绿、低闪一下红。 */
@@ -371,6 +436,11 @@ const styles = StyleSheet.create({
   regimeStage: { flex: 1, minWidth: 0, alignItems: 'flex-end' },
   right: { textAlign: 'right' },
   hint: { textAlign: 'center', marginTop: Spacing.three },
+  // 横着滑的一排要顶到屏幕两边，不被页面的左右留白截断
+  viewBar: { marginHorizontal: -Spacing.three, flexGrow: 0 },
+  viewBarContent: { paddingHorizontal: Spacing.three, gap: Spacing.two, alignItems: 'center' },
+  viewBarRule: { width: StyleSheet.hairlineWidth, height: 18, marginHorizontal: 2 },
+  chip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: Radius.pill },
 
   row: {
     flexDirection: 'row',
