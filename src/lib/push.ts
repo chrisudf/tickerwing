@@ -1,5 +1,9 @@
 /**
- * 推送在手机上的那一半：要权限、拿 Expo 推送 token、点通知后跳到对应页面。
+ * 推送在手机上的那一半：要权限、拿推送 token、点通知后跳到对应页面。
+ *
+ * 安卓除了 Expo 的 token 还报一个 Firebase 设备号：服务器有它就直接经 Firebase 发
+ * 「通知消息」，由系统显示、不用叫醒 app。小米 / 红米会冻住后台的 app，Expo 发来的
+ * 数据消息要等打开 app 才弹出来（2026-12 红米 Note 15 实测）。
  * 网页版见 push.web.ts（不支持推送）。
  *
  * 推送在 Expo Go 里用不了，要装开发版（development build）；还要在 app.json 里有
@@ -52,16 +56,26 @@ export async function hasPushPermission(): Promise<boolean> {
  * 要权限并拿 token。ask=false 时不弹权限框（启动时悄悄同步用）。
  * 拿不到就抛 Error，message 可以直接给用户看。
  */
-export async function getPushToken(ask: boolean): Promise<{ token: string; platform: 'ios' | 'android' }> {
+export type PushToken = { token: string; platform: 'ios' | 'android'; fcm?: string };
+
+/** 高重要性的渠道（会弹横幅），服务器直发时用它。老的 default 渠道是默认重要性，只进通知栏。 */
+export const ALERT_CHANNEL = 'alerts';
+
+export async function getPushToken(ask: boolean): Promise<PushToken> {
   const available = pushAvailability();
   if (!available.ok) throw new Error(available.reason);
   if (Platform.OS !== 'ios' && Platform.OS !== 'android') throw new Error('这个平台不支持推送。');
 
-  // 安卓 13 起，要先有通知渠道才会弹权限框；服务器发的 channelId 也是 default
+  // 安卓 13 起，要先有通知渠道才会弹权限框。default 给经 Expo 发的（老服务器 / 没配直发），
+  // alerts 给 Firebase 直发的。渠道建好后重要性改不了，所以弹横幅的要另起一个
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('default', {
       name: '默认',
       importance: AndroidImportance.DEFAULT,
+    });
+    await Notifications.setNotificationChannelAsync(ALERT_CHANNEL, {
+      name: '提醒',
+      importance: AndroidImportance.HIGH,
     });
   }
 
@@ -72,7 +86,29 @@ export async function getPushToken(ask: boolean): Promise<{ token: string; platf
   if (!granted) throw new Error('没有通知权限。到系统设置里给这个 app 打开通知，再回来点一次。');
 
   const token = (await Notifications.getExpoPushTokenAsync({ projectId: projectId() })).data;
-  return { token, platform: Platform.OS };
+  if (Platform.OS !== 'android') return { token, platform: Platform.OS };
+  // 拿不到 Firebase 设备号不算失败：服务器照旧走 Expo
+  const fcm = await Notifications.getDevicePushTokenAsync()
+    .then((t) => (typeof t.data === 'string' && t.data ? t.data : undefined))
+    .catch(() => undefined);
+  return fcm ? { token, platform: 'android', fcm } : { token, platform: 'android' };
+}
+
+/**
+ * 通知里带的跳转地址。经 Expo 发的在 data.url；Firebase 直发的通知消息被点开时，
+ * 有的版本只给一个 JSON 字符串 dataString（expo/expo#28656），两处都看。
+ */
+export function notificationUrl(content: { data?: unknown; dataString?: unknown } | undefined): unknown {
+  const data = content?.data;
+  if (data && typeof data === 'object' && 'url' in data) return (data as { url: unknown }).url;
+  if (typeof content?.dataString === 'string') {
+    try {
+      return (JSON.parse(content.dataString) as { url?: unknown })?.url;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 /** 服务器只会发这两种地址；别的一律不跳。 */
@@ -91,7 +127,7 @@ export function useNotificationRouting(enabled: boolean) {
     let alive = true;
 
     const open = (response: Notifications.NotificationResponse | null) => {
-      const target = safeTarget(response?.notification.request.content.data?.url);
+      const target = safeTarget(notificationUrl(response?.notification.request.content));
       if (!target) return;
       router.push(target);
       Notifications.clearLastNotificationResponseAsync().catch(() => {});

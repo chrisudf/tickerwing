@@ -19,8 +19,9 @@ export async function registeredToken(): Promise<string | null> {
 
 /** 用户点「开启通知」：要权限、拿 token、登记到服务器。失败抛 Error（message 可直接显示）。 */
 export async function enablePush(session: Session): Promise<Notify> {
-  const { token, platform } = await getPushToken(true);
-  const notify = await request<Notify>(session, '/me/devices', { method: 'PUT', body: { token, platform } });
+  const body = await getPushToken(true);
+  const notify = await request<Notify>(session, '/me/devices', { method: 'PUT', body });
+  const { token } = body;
   await AsyncStorage.setItem(KEY, token);
   return notify;
 }
@@ -45,9 +46,9 @@ export async function disablePush(session: Session): Promise<Notify | null> {
 export async function syncPush(session: Session): Promise<void> {
   try {
     if (!(await registeredToken()) || !pushAvailability().ok || !(await hasPushPermission())) return;
-    const { token, platform } = await getPushToken(false);
-    await request<Notify>(session, '/me/devices', { method: 'PUT', body: { token, platform } });
-    await AsyncStorage.setItem(KEY, token);
+    const body = await getPushToken(false);
+    await request<Notify>(session, '/me/devices', { method: 'PUT', body });
+    await AsyncStorage.setItem(KEY, body.token);
   } catch {
     // 下次启动再试
   }
