@@ -1,6 +1,14 @@
 import { describe, expect, test } from '@jest/globals';
 
-import { ago, groupCode, inviteMessage, inviteState, resetMessage } from '@/lib/admin';
+import {
+  ago,
+  canSwitchPermanence,
+  groupCode,
+  inviteMessage,
+  inviteState,
+  resetMessage,
+  serverSupportsPermanent,
+} from '@/lib/admin';
 import type { AdminInvite } from '@/lib/api';
 
 const NOW = 1_800_000_000;
@@ -22,6 +30,30 @@ describe('管理页', () => {
     expect(inviteState(inv({ expires: NOW - 1 }), NOW)).toEqual({ label: '已过期', open: false });
   });
 
+  test('永久码：不显示到期日，也不会被当成过期；用过的照样是已用', () => {
+    expect(inviteState(inv({ permanent: true, expires: 4102444800 }), NOW)).toEqual({ label: '未用 · 永久有效', open: true });
+    expect(inviteState(inv({ permanent: true, expires: NOW - 1 }), NOW)).toMatchObject({ open: true });
+    expect(inviteState(inv({ permanent: true, used_by: 'mom', used_at: NOW }), NOW)).toEqual({
+      label: '已用 · mom',
+      open: false,
+    });
+  });
+
+  test('永久 / 按天切换：没用过的都能切（过期的也能救回来），用过的和老服务器不行', () => {
+    expect(canSwitchPermanence(inv({ permanent: false }))).toBe(true);
+    expect(canSwitchPermanence(inv({ permanent: false, expires: NOW - 1 }))).toBe(true);
+    expect(canSwitchPermanence(inv({ permanent: true }))).toBe(true);
+    expect(canSwitchPermanence(inv({ permanent: true, used_by: 'mom', used_at: NOW }))).toBe(false);
+    expect(canSwitchPermanence(inv())).toBe(false); // 老服务器没有 permanent 字段
+  });
+
+  test('服务器认不认永久码', () => {
+    expect(serverSupportsPermanent(undefined)).toBe(true);
+    expect(serverSupportsPermanent([])).toBe(true);
+    expect(serverSupportsPermanent([inv(), inv({ permanent: false })])).toBe(true);
+    expect(serverSupportsPermanent([inv(), inv()])).toBe(false);
+  });
+
   test('最近活跃的说法', () => {
     expect(ago(null, NOW)).toBe('从没登录');
     expect(ago(NOW - 60, NOW)).toBe('一小时内');
@@ -41,6 +73,9 @@ describe('管理页', () => {
     expect(m).toContain('Xy_9-abc');
     expect(m).toContain('https://example.com');
     expect(m).toContain('30 天');
+    const p = inviteMessage('Xy_9-abc', 'https://example.com', 30, true);
+    expect(p).toContain('长期有效');
+    expect(p).not.toContain('30 天');
     const r = resetMessage('ABCD2345', 'mom', 15);
     expect(r).toContain('ABCD-2345');
     expect(r).toContain('用户名填 mom');
