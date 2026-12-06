@@ -336,7 +336,12 @@ function LoginMethods({ user }: { user: User }) {
           <View style={styles.methodLine}>
             <Line label="Google" value={user.google ?? '未绑定'} />
           </View>
-          {user.google ? (
+          {user.google && !user.has_password ? (
+            // 没密码的人解绑了就登录不了（服务器也会拒）：先设密码
+            <T variant="small" color="textMuted">
+              先设密码才能解绑
+            </T>
+          ) : user.google ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="解绑 Google"

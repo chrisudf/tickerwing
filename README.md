@@ -294,6 +294,9 @@ base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。PR 构建和别�
   Expo Go 里按钮不显示。Google Cloud 项目 `tickerwing` 里建了 Web 客户端（ID token 的 aud，服务器的
   `MOBILE_GOOGLE_CLIENT_IDS` 第一个）和两个 Android 客户端（包名 + 正式签名 / debug 签名的 SHA-1）。
   换签名密钥要同步加一个 Android 客户端，否则 Google 登录报 DEVELOPER_ERROR。
+  **iOS 还没配**：插件现在按 Firebase 方式注册，只有安卓的 google-services.json。将来在 Mac 上出 iOS 包时，
+  要在同一个 Google Cloud 项目建 iOS 客户端，在 app.json 给插件传 `iosUrlScheme`（或加 iOS 的 GoogleService-Info.plist），
+  服务器的 `MOBILE_GOOGLE_CLIENT_IDS` 不用改（iOS 拿到的 ID token aud 也是 Web 客户端）。
 - 发信走 Resend（服务器 `RESEND_API_KEY`、`MOBILE_MAIL_FROM`）。
 
 注册仍然只开邀请码：开放注册等于谁都能来占服务器的 SEC 配额和行情额度。接口见后端 `docs/mobile-api.md`。
