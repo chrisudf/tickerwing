@@ -1,7 +1,7 @@
 import Constants from 'expo-constants';
 import { Image } from 'expo-image';
-import { Link } from 'expo-router';
-import { useRef, useState } from 'react';
+import { Link, useLocalSearchParams, useRouter } from 'expo-router';
+import { useEffect, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -318,6 +318,19 @@ function LoginMethods({ user }: { user: User }) {
   const [emailOpen, setEmailOpen] = useState(false);
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
+  // 从自选页的「绑定邮箱」提醒点过来（?bind=email）：直接展开填邮箱的地方。用完把参数清掉，
+  // 不然之后每次切回设置页都会再展开
+  const { bind } = useLocalSearchParams<{ bind?: string }>();
+  const router = useRouter();
+  // 初值是 undefined：第一次从提醒点进来（组件刚挂上、bind 已经是 email）也要展开
+  const [seenBind, setSeenBind] = useState<string | undefined>(undefined);
+  if (bind !== seenBind) {
+    setSeenBind(bind);
+    if (bind === 'email') setEmailOpen(true);
+  }
+  useEffect(() => {
+    if (bind === 'email') router.setParams({ bind: undefined });
+  }, [bind, router]);
   // 老服务器不回这两个字段：整块不显示
   if (user.email === undefined || !config.data) return null;
   const webClientId = config.data.google_client_id;

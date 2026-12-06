@@ -10,8 +10,18 @@ type SessionContextValue = {
   isLoading: boolean;
   /** 用户名 + 密码登录；失败抛 ApiError */
   signInWithPassword: (serverUrl: string, username: string, password: string) => Promise<void>;
-  /** 用邀请码注册，成功后直接登录；失败抛 ApiError */
+  /** 用邀请码注册，成功后直接登录；失败抛 ApiError（服务器要先验邮箱时 code=need_email） */
   register: (serverUrl: string, invite: string, username: string, password: string) => Promise<void>;
+  /** 邮箱注册第一步：服务器查过邀请码、用户名、邮箱后发验证码，还不开号。返回发到的邮箱和有效分钟数 */
+  startSignup: (
+    serverUrl: string,
+    invite: string,
+    username: string,
+    password: string,
+    email: string,
+  ) => Promise<{ sent: string; minutes: number }>;
+  /** 邮箱注册第二步：验证码对了才开号，成功后直接登录 */
+  verifySignup: (serverUrl: string, email: string, code: string) => Promise<void>;
   /** 凭重置码（管理员给的或邮件收到的）设新密码，成功后直接登录；失败抛 ApiError。username 也可填邮箱 */
   resetPassword: (serverUrl: string, username: string, code: string, password: string) => Promise<void>;
   /**
@@ -92,6 +102,34 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     await adopt({ serverUrl: url, token: result.token });
   };
 
+  const startSignup = async (
+    serverUrl: string,
+    invite: string,
+    username: string,
+    password: string,
+    email: string,
+  ) => {
+    const url = serverOrThrow(serverUrl);
+    if (!invite.trim()) throw new ApiError(0, '请填邀请码');
+    if (!email.trim()) throw new ApiError(0, '请填邮箱');
+    return publicPost<{ sent: string; minutes: number }>(url, '/auth/register/start', {
+      invite: invite.trim(),
+      username: username.trim(),
+      password,
+      email: email.trim(),
+    });
+  };
+
+  const verifySignup = async (serverUrl: string, email: string, code: string) => {
+    const url = serverOrThrow(serverUrl);
+    if (!code.trim()) throw new ApiError(0, '请填验证码');
+    const result = await publicPost<AuthResult>(url, '/auth/register/verify', {
+      email,
+      code: code.trim(),
+    });
+    await adopt({ serverUrl: url, token: result.token });
+  };
+
   const resetPassword = async (serverUrl: string, username: string, code: string, password: string) => {
     const url = serverOrThrow(serverUrl);
     if (!username.trim() || !code.trim()) throw new ApiError(0, '请填用户名和重置码');
@@ -153,6 +191,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         isLoading,
         signInWithPassword,
         register,
+        startSignup,
+        verifySignup,
         resetPassword,
         signInWithGoogle,
         forgotPassword,
