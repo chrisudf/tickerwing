@@ -240,7 +240,7 @@ function WatchRow({ row }: { row: LiveRow }) {
   const sv = stateView(row);
   // 风险灯只在亮了的时候占一行：0 盏是常态，天天显示就成了噪音
   const rv = riskView(row.risk);
-  const riskLine = rv && rv.lit ? `风险 ${rv.dots} ${rv.label} · ${rv.lit}` : null;
+  const riskLine = rv && rv.lit ? `风险${rv.label} · ${rv.lit}` : null;
 
   return (
     <Sortable.Touchable

@@ -40,9 +40,8 @@ export const RISK_HELP =
   '历史上之后 20 个交易日跌超 10% 的概率：0 盏 14%、1 盏 23%、2 盏 29%、3 盏 37%，' +
   '但平均涨幅不更低——说的是风险变大，不是要跌；都是跌了之后才亮。';
 
+// 不用 ●○ 圆点：不少字体里两个圆点大小差很多，读不出哪盏亮。写等级 + 亮着的灯名。
 export type RiskView = {
-  /** 例如「●●○ 降敞口」：依次 回撤 / 趋势 / 大盘，● 亮 ○ 灭 · 数据不够 */
-  dots: string;
   label: string;
   color: ThemeColor;
   /** 亮着的灯名，例如「回撤 · 大盘」；一盏没亮为空串 */
@@ -56,7 +55,6 @@ export function riskView(risk: Risk | null | undefined): RiskView | null {
   if (!risk || !Object.prototype.hasOwnProperty.call(LEVEL, risk.level)) return null;
   const lights = RISK_LIGHTS.map((l) => ({ name: l.name, rule: l.rule, on: risk[l.key] }));
   return {
-    dots: lights.map((l) => (l.on ? '●' : l.on === null ? '·' : '○')).join(''),
     ...LEVEL[risk.level],
     lit: lights
       .filter((l) => l.on)

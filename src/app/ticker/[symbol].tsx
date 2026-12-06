@@ -400,7 +400,7 @@ function RiskCard({ card }: { card: CardData }) {
       <SectionTitle
         right={
           <T variant="small" color={rv.color}>
-            {rv.dots} {rv.label}
+            {rv.label}
           </T>
         }>
         风险灯
