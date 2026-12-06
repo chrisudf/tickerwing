@@ -16,7 +16,13 @@ import { useF13 } from '@/lib/queries';
 export function useBarColor() {
   const theme = useTheme();
   return (kind: F13ActionKind) =>
-    kind === 'new' ? theme.up : kind === 'add' ? `${theme.up}66` : kind === 'reduce' ? `${theme.down}66` : theme.down;
+    kind === 'new'
+      ? theme.up
+      : kind === 'add'
+        ? `${theme.up}66`
+        : kind === 'reduce'
+          ? `${theme.down}66`
+          : theme.down;
 }
 
 export function F13Bar({ data }: { data: Pick<F13, 'counts'> }) {
@@ -26,7 +32,11 @@ export function F13Bar({ data }: { data: Pick<F13, 'counts'> }) {
   const c = data.counts;
   return (
     <View style={styles.barWrap}>
-      <View style={styles.bar} accessibilityLabel={`建仓 ${c.new} 家，加仓 ${c.add} 家，减仓 ${c.reduce} 家，清仓 ${c.sold} 家`}>
+      <View
+        style={styles.bar}
+        accessible
+        accessibilityRole="image"
+        accessibilityLabel={`建仓 ${c.new} 家，加仓 ${c.add} 家，减仓 ${c.reduce} 家，清仓 ${c.sold} 家`}>
         {segs.map((s) => (
           <View key={s.kind} style={{ flex: s.share, backgroundColor: color(s.kind) }} />
         ))}
@@ -62,7 +72,10 @@ export function F13Card({ ticker }: { ticker: string }) {
         right={
           n ? (
             <Link href={{ pathname: '/f13/[symbol]', params: { symbol: ticker } }} asChild>
-              <Pressable accessibilityRole="button" accessibilityLabel={`${ticker} 全部 13F 动作`} hitSlop={8}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${ticker} 全部 13F 动作`}
+                hitSlop={8}>
                 <T variant="small" color="accent">
                   全部 {n} 家 ›
                 </T>

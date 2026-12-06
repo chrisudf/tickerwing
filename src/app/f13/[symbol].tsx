@@ -7,7 +7,14 @@ import { Card, Placeholder, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { F13, F13Action } from '@/lib/api';
-import { actionColor, actionLabel, coverageText, matchesFilter, weightText, type F13Filter } from '@/lib/f13';
+import {
+  actionColor,
+  actionLabel,
+  coverageText,
+  matchesFilter,
+  weightText,
+  type F13Filter,
+} from '@/lib/f13';
 import { useF13 } from '@/lib/queries';
 
 const FILTERS: { key: F13Filter; label: string }[] = [
@@ -44,9 +51,7 @@ export default function F13Screen() {
           data={showMinor ? [...main, ...quiet] : main}
           keyExtractor={(a) => `${a.manager}-${a.firm}`}
           renderItem={({ item }) => <Row a={item} />}
-          ListHeaderComponent={
-            <Header data={data} filter={filter} onFilter={setFilter} />
-          }
+          ListHeaderComponent={<Header data={data} filter={filter} onFilter={setFilter} />}
           ListEmptyComponent={
             quiet.length ? undefined : <T color="textSecondary">这一类没有动作。</T>
           }
@@ -64,7 +69,11 @@ export default function F13Screen() {
             ) : undefined
           }
           refreshControl={
-            <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={theme.textSecondary} />
+            <RefreshControl
+              refreshing={isRefetching}
+              onRefresh={() => void refetch()}
+              tintColor={theme.textSecondary}
+            />
           }
         />
       )}
@@ -72,7 +81,15 @@ export default function F13Screen() {
   );
 }
 
-function Header({ data, filter, onFilter }: { data: F13; filter: F13Filter; onFilter: (f: F13Filter) => void }) {
+function Header({
+  data,
+  filter,
+  onFilter,
+}: {
+  data: F13;
+  filter: F13Filter;
+  onFilter: (f: F13Filter) => void;
+}) {
   const theme = useTheme();
   return (
     <View style={styles.header}>
@@ -81,7 +98,9 @@ function Header({ data, filter, onFilter }: { data: F13; filter: F13Filter; onFi
         <F13Bar data={data} />
         <T variant="bodyBold">{data.summary}</T>
         <T variant="small" color="textSecondary">
-          本季末 {data.holders} 家持有。13F 是季末快照：季内买了又卖的看不到，也不含空头和期权。加减不到 5%、或仓位不到组合 0.1% 的算小变动，不进家数。
+          本季末 {data.holders} 家持有。13F
+          是季末快照：季内买了又卖的看不到，也不含空头和期权。加减不到 5%、或仓位不到组合 0.1%
+          的算小变动，不进家数。
         </T>
         {!data.split.checked ? (
           <T variant="small" color="warn">
@@ -89,7 +108,11 @@ function Header({ data, filter, onFilter }: { data: F13; filter: F13Filter; onFi
           </T>
         ) : data.split.factor && data.split.factor !== 1 ? (
           <T variant="small" color="textMuted">
-            季内拆股 {data.split.factor >= 1 ? `${data.split.factor}:1` : `1:${Math.round(1 / data.split.factor)}`}，上一季股数已按拆股折算。
+            季内拆股{' '}
+            {data.split.factor >= 1
+              ? `${data.split.factor}:1`
+              : `1:${Math.round(1 / data.split.factor)}`}
+            ，上一季股数已按拆股折算。
           </T>
         ) : null}
         <T variant="meta" color="textMuted">

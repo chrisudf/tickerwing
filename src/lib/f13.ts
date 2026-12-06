@@ -57,10 +57,16 @@ export function actionColor(a: Pick<F13Action, 'action' | 'minor'>): ThemeColor 
 export const BAR_KINDS: F13ActionKind[] = ['new', 'add', 'reduce', 'sold'];
 
 /** 横条四段：建 / 加 / 减 / 清 的家数和比例。都为 0 时回空数组（不画横条）。 */
-export function barSegments(counts: F13['counts']): { kind: F13ActionKind; n: number; share: number }[] {
+export function barSegments(
+  counts: F13['counts'],
+): { kind: F13ActionKind; n: number; share: number }[] {
   const total = BAR_KINDS.reduce((s, k) => s + (counts[k] ?? 0), 0);
   if (!total) return [];
-  return BAR_KINDS.filter((k) => counts[k] > 0).map((k) => ({ kind: k, n: counts[k], share: counts[k] / total }));
+  return BAR_KINDS.filter((k) => counts[k] > 0).map((k) => ({
+    kind: k,
+    n: counts[k],
+    share: counts[k] / total,
+  }));
 }
 
 /** 占组合多少：< 0.1% 写成「<0.1%」 */
