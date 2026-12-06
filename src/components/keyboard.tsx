@@ -2,8 +2,8 @@
  * 安卓：给键盘让位。
  *
  * 安卓 15 起 app 一律「铺满全屏」（edge-to-edge），弹出键盘时系统不再把窗口缩短，
- * 键盘直接盖在页面上：登录页的密码框、设置页的输入框都会被挡住。Expo Go 的窗口还会
- * 被缩短，所以只在自己打的包里看得到这个问题。
+ * 键盘直接盖在页面上：登录页的密码框、设置页的输入框都会被挡住。现在的 Expo Go 在安卓 15
+ * 上窗口也不缩短，同样会挡（只是坐标原点不同，见 keyboardTopInWindow）。
  *
  * 做法：键盘弹出时量一下这一层在窗口里的位置，被键盘盖住多少，底部就垫多少，
  * 里面的滚动区跟着变矮；再把正在输入的框滚到键盘上面。键盘收起就撤掉。
@@ -24,8 +24,10 @@ import {
   type RefObject,
 } from 'react';
 import {
+  Dimensions,
   Keyboard,
   Platform,
+  StatusBar,
   StyleSheet,
   TextInput,
   View,
@@ -39,6 +41,21 @@ import {
 
 /** 输入框下沿和键盘之间至少留这么多 */
 const GAP = 16;
+
+/**
+ * 键盘上沿换成 measureInWindow 用的坐标。键盘事件给的是屏幕坐标；measureInWindow 的原点是
+ * 窗口可见区的左上角。铺满全屏的包（安卓 15 自己打的包）窗口和屏幕一样高，原点就是屏幕顶；
+ * 窗口比屏幕矮（Expo Go、老系统：系统栏不算在窗口里）时原点在状态栏下面，要减掉状态栏。
+ * 不减的话少算一个状态栏的高度，一打开就聚焦的框会停在键盘底下。
+ */
+export function keyboardTopInWindow(
+  screenY: number,
+  screen: { height: number },
+  window: { height: number },
+  statusBar: number | null | undefined,
+): number {
+  return window.height < screen.height - 1 ? screenY - (statusBar ?? 0) : screenY;
+}
 
 /** 被键盘盖住的高度：这一层的下沿减去键盘的上沿（坐标都按整个窗口算） */
 export function keyboardOverlap(view: { y: number; height: number }, keyboardTop: number): number {
@@ -120,7 +137,12 @@ export function KeyboardAvoid({
     // 安卓只有 did；换了键盘（数字键盘、中文输入法）高度变了会再发一次 didShow
     const subs = [
       Keyboard.addListener('keyboardDidShow', (e: KeyboardEvent) => {
-        keyboardTop.current = e.endCoordinates.screenY;
+        keyboardTop.current = keyboardTopInWindow(
+          e.endCoordinates.screenY,
+          Dimensions.get('screen'),
+          Dimensions.get('window'),
+          StatusBar.currentHeight,
+        );
         update();
       }),
       Keyboard.addListener('keyboardDidHide', () => {
