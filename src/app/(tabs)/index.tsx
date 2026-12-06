@@ -197,13 +197,22 @@ function Header({ scan, stale, live }: { scan: ScanMeta | null; stale: boolean; 
     <View style={styles.header}>
       <View style={styles.titleRow}>
         <T variant="display">自选</T>
-        <Link href="/edit-watchlist" asChild>
-          <Pressable accessibilityRole="button" hitSlop={8}>
-            <T variant="bodyBold" color="accent">
-              编辑
-            </T>
-          </Pressable>
-        </Link>
+        <View style={styles.titleActions}>
+          <Link href="/search" asChild>
+            <Pressable accessibilityRole="button" accessibilityLabel="找股票" hitSlop={8}>
+              <T variant="bodyBold" color="accent">
+                搜索
+              </T>
+            </Pressable>
+          </Link>
+          <Link href="/edit-watchlist" asChild>
+            <Pressable accessibilityRole="button" hitSlop={8}>
+              <T variant="bodyBold" color="accent">
+                编辑
+              </T>
+            </Pressable>
+          </Link>
+        </View>
       </View>
       <T variant="meta" color={stale ? 'warn' : 'textMuted'}>
         {scanLine(scan)}
@@ -436,6 +445,7 @@ const styles = StyleSheet.create({
   regimeStage: { flex: 1, minWidth: 0, alignItems: 'flex-end' },
   right: { textAlign: 'right' },
   hint: { textAlign: 'center', marginTop: Spacing.three },
+  titleActions: { flexDirection: 'row', alignItems: 'center', gap: Spacing.four },
   // 横着滑的一排要顶到屏幕两边，不被页面的左右留白截断
   viewBar: { marginHorizontal: -Spacing.three, flexGrow: 0 },
   viewBarContent: { paddingHorizontal: Spacing.three, gap: Spacing.two, alignItems: 'center' },

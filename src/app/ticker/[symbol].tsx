@@ -36,7 +36,7 @@ import {
   zoneRange,
 } from '@/lib/format';
 import { usableQuotes, withQuote, type LiveRow } from '@/lib/live';
-import { useCard, useOffering, useQuotes, useSaveZone } from '@/lib/queries';
+import { useCard, useOffering, useQuotes, useSaveZone, useToggleWatchlist } from '@/lib/queries';
 import { RISK_HELP, riskView } from '@/lib/risk';
 import { stateView } from '@/lib/state';
 import { useQuoteStream } from '@/lib/stream';
@@ -120,6 +120,7 @@ export default function TickerScreen() {
               <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={theme.textSecondary} />
             }>
             <Quote card={data} row={row ?? data.row} />
+            <WatchlistToggle card={data} />
             <PriceChartCard ticker={ticker} zone={data.row.zone} />
             <ZoneCard card={data} row={row ?? data.row} />
             <TechCard card={data} />
@@ -147,6 +148,60 @@ export default function TickerScreen() {
         </KeyboardAvoid>
       )}
     </>
+  );
+}
+
+/**
+ * 这只票在不在我的名单里；不在的给一个「加入名单」，在的可以移出。
+ * 从通知、动态、搜索进来的票不一定在名单里，以前只能退出去到编辑名单页再输一遍代码。
+ */
+function WatchlistToggle({ card }: { card: CardData }) {
+  const toggle = useToggleWatchlist();
+  const { ticker, in_watchlist: inList } = card;
+  const remove = async () => {
+    const ok = await confirm({
+      title: `把 ${ticker} 移出名单？`,
+      message: '自选页不再显示它，也不再收到它的提醒。你给它填的价值区会留着，加回来还在。',
+      confirm: '移出',
+      destructive: true,
+    });
+    if (ok) toggle.mutate({ ticker, add: false });
+  };
+  return (
+    <View style={styles.watchToggle}>
+      {inList ? (
+        <View style={styles.watchRow}>
+          <T variant="small" color="textMuted" style={styles.flex}>
+            在你的名单里
+          </T>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`把 ${ticker} 移出名单`}
+            disabled={toggle.isPending}
+            onPress={() => void remove()}
+            hitSlop={8}>
+            <T variant="small" color={toggle.isPending ? 'textMuted' : 'textSecondary'}>
+              移出名单
+            </T>
+          </Pressable>
+        </View>
+      ) : (
+        <>
+          <Button
+            title="加入名单"
+            kind="secondary"
+            busy={toggle.isPending}
+            onPress={() => toggle.mutate({ ticker, add: true })}
+          />
+          {!card.row.in_scan ? (
+            <T variant="small" color="textMuted">
+              这只票还没被扫描过：加入后下一次扫描才有状态和提醒，价值区要自己填。
+            </T>
+          ) : null}
+        </>
+      )}
+      {toggle.error ? <T color="down">{toggle.error.message}</T> : null}
+    </View>
   );
 }
 
@@ -725,6 +780,8 @@ const styles = StyleSheet.create({
   form: { gap: Spacing.two, marginTop: Spacing.two },
   formRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   flex: { flex: 1 },
+  watchToggle: { gap: Spacing.two },
+  watchRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
   input: {
     flex: 1,
     minHeight: 44,

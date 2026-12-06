@@ -430,6 +430,17 @@ export type F13 = {
   actions: F13Action[];
 };
 
+/** 按公司名或代码搜到的一只 */
+export type CompanyHit = { ticker: string; name: string | null };
+
+export type CompanySearch = {
+  results: CompanyHit[];
+  /** false = 服务器的公司表还没加载，搜不到不代表没有 */
+  table_loaded: boolean;
+  /** false = 服务器是老版本，没有搜索接口 */
+  supported: boolean;
+};
+
 export type Company = {
   ticker: string;
   name: string | null;

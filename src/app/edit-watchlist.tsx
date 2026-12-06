@@ -9,11 +9,13 @@ import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { TickerIcon } from '@/components/ticker-icon';
 import { Button, Card, Placeholder, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
+import { useDebounced } from '@/hooks/use-debounced';
 import { useTheme } from '@/hooks/use-theme';
 import { confirm } from '@/lib/confirm';
-import { cleanTicker } from '@/lib/format';
+import { cleanTicker, prettyName } from '@/lib/format';
 import { removeSelected, toggleAll, toggleOne } from '@/lib/selection';
-import { useCompanyLookup, useSaveWatchlist, useWatchlist } from '@/lib/queries';
+import { useCompanyLookup, useCompanySearch, useSaveWatchlist, useWatchlist } from '@/lib/queries';
+import { TICKER_RE } from '@/lib/search';
 
 export default function EditWatchlistScreen() {
   const { data, error, isPending, refetch } = useWatchlist();
@@ -38,6 +40,13 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
   // 查不到公司名的代码：说清原因，等用户点「仍然添加」
   const [unverified, setUnverified] = useState<{ ticker: string; why: string } | null>(null);
   const [added, setAdded] = useState<string | null>(null);
+  // 边打字边按公司名找：不知道代码怎么写时，从下面列出来的里面点一只
+  const term = useDebounced(draft.trim());
+  const search = useCompanySearch(term.length >= 2 ? term : '');
+  const suggestions =
+    draft.trim().length >= 2 && term === draft.trim()
+      ? (search.data?.results ?? []).filter((r) => !list.includes(r.ticker)).slice(0, 5)
+      : [];
 
   const dirty = list.join(',') !== initial.join(',');
   // 用户已经说了「放弃改动」，或者是保存成功 / 恢复默认之后自己要走：不再拦
@@ -79,8 +88,12 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
     if (!t) return;
     setUnverified(null);
     setAdded(null);
-    if (!/^[A-Z.\-]{1,10}$/.test(t)) {
-      setAddError('代码只能是字母、点和横线，最多 10 位');
+    if (!TICKER_RE.test(t)) {
+      setAddError(
+        suggestions.length
+          ? '这不是代码的写法。按名字找的话，点下面列出的公司。'
+          : '代码只能是字母、点和横线，最多 10 位',
+      );
       return;
     }
     if (list.includes(t)) {
@@ -155,15 +168,38 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
             ]}
             value={draft}
             onChangeText={(text) => setDraft(text.toUpperCase())}
-            placeholder="加一只，比如 AAPL"
+            placeholder="代码或公司名，比如 AAPL"
             placeholderTextColor={theme.textMuted}
             autoCapitalize="characters"
             autoCorrect={false}
             onSubmitEditing={add}
-            accessibilityLabel="要加的股票代码"
+            accessibilityLabel="要加的股票代码或公司名"
           />
           <Button title="添加" kind="secondary" onPress={add} busy={lookup.isPending} />
         </View>
+        {suggestions.length ? (
+          <Card style={styles.suggestions}>
+            {suggestions.map((r) => (
+              <Pressable
+                key={r.ticker}
+                accessibilityRole="button"
+                accessibilityLabel={`添加 ${r.ticker} ${r.name ?? ''}`}
+                onPress={() => {
+                  setAddError(null);
+                  push(r.ticker, `已加 ${r.ticker}${r.name ? ` · ${prettyName(r.name)}` : ''}`);
+                }}
+                style={styles.suggestion}>
+                <T variant="bodyBold">{r.ticker}</T>
+                <T variant="small" color="textSecondary" numberOfLines={1} style={styles.suggestionName}>
+                  {prettyName(r.name) ?? ''}
+                </T>
+                <T variant="small" color="accent">
+                  添加
+                </T>
+              </Pressable>
+            ))}
+          </Card>
+        ) : null}
         {addError ? <T color="down">{addError}</T> : null}
         {unverified ? (
           <View style={styles.unverified}>
@@ -380,6 +416,9 @@ const styles = StyleSheet.create({
   },
   addRow: { flexDirection: 'row', gap: Spacing.two, alignItems: 'center' },
   unverified: { gap: Spacing.two },
+  suggestions: { gap: 0, paddingVertical: Spacing.one },
+  suggestion: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44 },
+  suggestionName: { flex: 1 },
   input: {
     flex: 1,
     minHeight: 44,

@@ -134,6 +134,7 @@ function RootNavigator() {
         <Stack.Screen name="f13/[symbol]" options={{ title: '' }} />
         <Stack.Screen name="edit-watchlist" options={{ presentation: 'modal', title: '编辑名单' }} />
         <Stack.Screen name="admin" options={{ title: '邀请和用户' }} />
+        <Stack.Screen name="search" options={{ title: '找股票' }} />
       </Stack.Protected>
       <Stack.Protected guard={!session}>
         <Stack.Screen name="login" options={{ headerShown: false }} />

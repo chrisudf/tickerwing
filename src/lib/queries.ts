@@ -2,7 +2,7 @@
  * 每屏一个查询。键的第一段是 cacheScope（服务器地址 + 用户名）：换服务器或换账号后
  * 不会读到上一个的缓存。
  */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import {
   ApiError,
@@ -18,6 +18,7 @@ import {
   type Card,
   type ChartRange,
   type Company,
+  type CompanySearch,
   type Feed,
   type Financials,
   type Freq,
@@ -37,6 +38,7 @@ import {
   type Watchlist,
 } from '@/lib/api';
 import { disablePush, enablePush, registeredToken, syncPush } from '@/lib/device';
+import { parseSearch, searchTerm, withTicker } from '@/lib/search';
 import { useSession } from '@/lib/session';
 
 function useAuthed(): Session {
@@ -62,6 +64,7 @@ const keys = {
   adminInvites: (s: Session) => [cacheScope(s), 'admin', 'invites'] as const,
   adminUsers: (s: Session) => [cacheScope(s), 'admin', 'users'] as const,
   sessions: (s: Session) => [cacheScope(s), 'sessions'] as const,
+  companySearch: (s: Session, q: string) => [cacheScope(s), 'company-search', q] as const,
   quotes: (s: Session, tickers: string) => quotesKey(cacheScope(s), tickers),
 };
 
@@ -102,7 +105,7 @@ export function quotesKey(scope: string, tickers: string) {
  * - 实时报价：离线打开时不该把几天前的报价当成实时的
  * - 管理页（别人的用户名、登录情况）和 /me（邮箱）：离线用不上，没必要明文留在手机上
  */
-const NO_PERSIST: ReadonlySet<unknown> = new Set([QUOTES_KEY, 'admin', 'me', 'sessions']);
+const NO_PERSIST: ReadonlySet<unknown> = new Set([QUOTES_KEY, 'admin', 'me', 'sessions', 'company-search']);
 
 export function shouldPersistQuery(queryKey: readonly unknown[], status: string): boolean {
   return status === 'success' && !NO_PERSIST.has(queryKey[1]);
@@ -389,6 +392,55 @@ export function useCompanyLookup() {
   const s = useAuthed();
   return useMutation({
     mutationFn: (ticker: string) => request<Company>(s, `/company/${encodeURIComponent(ticker)}`),
+  });
+}
+
+/**
+ * 按公司名或代码找票。raw 是搜索框里的字（调用方先做防抖）；空的不查。
+ * 换词时先留着上一份结果，列表不会闪成空白。
+ */
+export function useCompanySearch(raw: string) {
+  const s = useAuthed();
+  const q = searchTerm(raw);
+  return useQuery({
+    queryKey: keys.companySearch(s, q.toLowerCase()),
+    queryFn: async (): Promise<CompanySearch> =>
+      parseSearch(await request<unknown>(s, `/company/search?q=${encodeURIComponent(q)}&limit=10`)),
+    enabled: q.length > 0,
+    staleTime: 5 * 60_000,
+    gcTime: 5 * 60_000,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/**
+ * 个股页的「加入名单 / 移出名单」：在现在的名单上加一只（放最后）或去掉一只，整份存回去。
+ * 跟随默认名单的人这样一改，就变成自己的名单了（和编辑名单页保存一样）。
+ */
+export function useToggleWatchlist() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ ticker, add }: { ticker: string; add: boolean }) => {
+      // 以服务器现在的名单为准，不用手上可能过时的那份
+      const now = await qc.fetchQuery({
+        queryKey: keys.watchlist(s),
+        queryFn: () => request<Watchlist>(s, '/me/watchlist'),
+        staleTime: 0,
+      });
+      const tickers = withTicker(
+        now.rows.map((r) => r.ticker),
+        ticker,
+        add,
+      );
+      return request<Watchlist>(s, '/me/watchlist', { method: 'PUT', body: { tickers } });
+    },
+    onSuccess: (data, { ticker }) => {
+      qc.setQueryData(keys.watchlist(s), data);
+      qc.invalidateQueries({ queryKey: keys.feed(s) });
+      qc.invalidateQueries({ queryKey: keys.me(s) });
+      return qc.invalidateQueries({ queryKey: keys.card(s, ticker) });
+    },
   });
 }
 
