@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, TextInput, View, type ScrollViewInstance } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { KeyboardAvoid } from '@/components/keyboard';
+import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { Button, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -154,7 +154,7 @@ export default function LoginScreen() {
       <T variant="small" color="textSecondary">
         {label}
       </T>
-      <TextInput
+      <KeyboardTextInput
         style={input}
         value={value}
         onChangeText={onChange}

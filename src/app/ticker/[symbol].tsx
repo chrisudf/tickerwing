@@ -6,12 +6,11 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
-  TextInput,
   View,
   type ScrollViewInstance,
 } from 'react-native';
 
-import { KeyboardAvoid } from '@/components/keyboard';
+import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { PriceChartCard } from '@/components/price-chart';
 import { TickerIcon } from '@/components/ticker-icon';
 import { Button, Card, Divider, Placeholder, SectionTitle, StateBadge, T } from '@/components/ui';
@@ -291,7 +290,7 @@ function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
       {editing ? (
         <View style={styles.form}>
           <View style={styles.formRow}>
-            <TextInput
+            <KeyboardTextInput
               style={input}
               value={lo}
               onChangeText={setLo}
@@ -301,7 +300,7 @@ function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
               accessibilityLabel="价值区下沿"
             />
             <T color="textMuted">–</T>
-            <TextInput
+            <KeyboardTextInput
               style={input}
               value={hi}
               onChangeText={setHi}

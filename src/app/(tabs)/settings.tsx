@@ -7,12 +7,11 @@ import {
   ScrollView,
   StyleSheet,
   Switch,
-  TextInput,
   View,
   type ScrollViewInstance,
 } from 'react-native';
 
-import { KeyboardAvoid } from '@/components/keyboard';
+import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { TabScreen, useTabScreenPadding } from '@/components/screen';
 import { TimeField } from '@/components/time-field';
 import { Button, Card, Divider, SectionTitle, T } from '@/components/ui';
@@ -206,7 +205,7 @@ function AccountActions({ user }: { user: User }) {
     onChange: (v: string) => void,
     isNew = false,
   ) => (
-    <TextInput
+    <KeyboardTextInput
       style={input}
       value={value}
       onChangeText={onChange}
@@ -410,7 +409,7 @@ function LoginMethods({ user }: { user: User }) {
       ) : null}
       {emailOpen && !user.email ? (
         <View style={styles.form}>
-          <TextInput
+          <KeyboardTextInput
             style={input}
             value={email}
             onChangeText={setEmail}
@@ -435,7 +434,7 @@ function LoginMethods({ user }: { user: User }) {
               <T variant="small" color="textMuted">
                 {`验证码已发到 ${sendCode.data.sent}，${sendCode.data.minutes} 分钟内有效（也看看垃圾邮件）。`}
               </T>
-              <TextInput
+              <KeyboardTextInput
                 style={input}
                 value={code}
                 onChangeText={setCode}

@@ -13,7 +13,16 @@
  * 刘海和 tab 栏（见 screen.tsx），多包一层可能让它找不到。iOS 上让滚动区自己处理键盘：
  * 给 ScrollView 加 automaticallyAdjustKeyboardInsets。
  */
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import {
   Keyboard,
   Platform,
@@ -24,6 +33,7 @@ import {
   type KeyboardEvent,
   type ScrollViewInstance,
   type StyleProp,
+  type TextInputProps,
   type ViewStyle,
 } from 'react-native';
 
@@ -57,6 +67,26 @@ function revealFocused(scroll: ScrollViewInstance, top: number, visibleBottom: n
   });
 }
 
+/** 键盘开着时换了输入框：把新的那个也滚出来（键盘不会再发 didShow） */
+const RevealContext = createContext<() => void>(() => {});
+
+/**
+ * KeyboardAvoid 里的输入框用这个代替 TextInput：键盘已经开着、点了另一个框时，
+ * 也把它滚到键盘上面（这时键盘不会再发 didShow）。
+ */
+export function KeyboardTextInput({ onFocus, ...props }: TextInputProps) {
+  const reveal = useContext(RevealContext);
+  return (
+    <TextInput
+      {...props}
+      onFocus={(e) => {
+        onFocus?.(e);
+        reveal();
+      }}
+    />
+  );
+}
+
 export function KeyboardAvoid({
   children,
   style,
@@ -69,33 +99,45 @@ export function KeyboardAvoid({
 }) {
   const ref = useRef<HostInstance>(null);
   const [inset, setInset] = useState(0);
+  /** 键盘上沿（窗口坐标）；键盘收着是 null */
+  const keyboardTop = useRef<number | null>(null);
+
+  /** 量一下这一层，算该垫多少，下一帧（垫高生效后）把正在输入的框滚出来 */
+  const update = useCallback(() => {
+    const top = keyboardTop.current;
+    if (top == null) return;
+    ref.current?.measureInWindow((_x, y, _w, height) => {
+      const overlap = keyboardOverlap({ y, height }, top);
+      setInset(overlap);
+      const scroll = scrollRef?.current;
+      if (scroll && overlap > 0)
+        requestAnimationFrame(() => revealFocused(scroll, y, y + height - overlap));
+    });
+  }, [scrollRef]);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
-    const onShow = (e: KeyboardEvent) => {
-      const keyboardTop = e.endCoordinates.screenY;
-      ref.current?.measureInWindow((_x, y, _w, height) => {
-        const overlap = keyboardOverlap({ y, height }, keyboardTop);
-        setInset(overlap);
-        const scroll = scrollRef?.current;
-        // 等垫高生效（下一帧）再量输入框
-        if (scroll && overlap > 0)
-          requestAnimationFrame(() => revealFocused(scroll, y, y + height - overlap));
-      });
-    };
     // 安卓只有 did；换了键盘（数字键盘、中文输入法）高度变了会再发一次 didShow
     const subs = [
-      Keyboard.addListener('keyboardDidShow', onShow),
-      Keyboard.addListener('keyboardDidHide', () => setInset(0)),
+      Keyboard.addListener('keyboardDidShow', (e: KeyboardEvent) => {
+        keyboardTop.current = e.endCoordinates.screenY;
+        update();
+      }),
+      Keyboard.addListener('keyboardDidHide', () => {
+        keyboardTop.current = null;
+        setInset(0);
+      }),
     ];
     return () => subs.forEach((s) => s.remove());
-  }, [scrollRef]);
+  }, [update]);
 
   if (Platform.OS !== 'android') return children;
   return (
-    <View ref={ref} style={[styles.flex, style, { paddingBottom: inset }]}>
-      {children}
-    </View>
+    <RevealContext.Provider value={update}>
+      <View ref={ref} style={[styles.flex, style, { paddingBottom: inset }]}>
+        {children}
+      </View>
+    </RevealContext.Provider>
   );
 }
 

@@ -5,12 +5,11 @@ import {
   ScrollView,
   Share,
   StyleSheet,
-  TextInput,
   View,
   type ScrollViewInstance,
 } from 'react-native';
 
-import { KeyboardAvoid } from '@/components/keyboard';
+import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { Button, Card, Divider, Placeholder, SectionTitle, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -97,7 +96,7 @@ function InvitesCard() {
       <T variant="small" color="textMuted">
         一个码只能注册一个账号，{days} 天内有效。备注只有你看得到，写给谁的就行。
       </T>
-      <TextInput
+      <KeyboardTextInput
         style={[styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.border }]}
         value={note}
         onChangeText={setNote}
