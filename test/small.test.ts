@@ -2,7 +2,7 @@ import { describe, expect, test } from '@jest/globals';
 
 import { tileColor, tileLetters } from '@/components/ticker-icon';
 import { zoneBarPosition } from '@/components/zone-bar';
-import { safeTarget } from '@/lib/push';
+import { notificationUrl, safeTarget } from '@/lib/push';
 import { parseSession } from '@/lib/session';
 
 describe('价值区横条上的圆点', () => {
@@ -76,6 +76,15 @@ describe('点通知跳到哪', () => {
       { url: '/feed' },
     ]) {
       expect(safeTarget(url)).toBeNull();
+    }
+  });
+
+  test('跳转地址：Expo 的在 data.url，Firebase 直发的可能只在 dataString', () => {
+    expect(notificationUrl({ data: { url: '/feed' } })).toBe('/feed');
+    expect(notificationUrl({ data: {}, dataString: '{"url":"/ticker/NVDA"}' })).toBe('/ticker/NVDA');
+    expect(notificationUrl({ data: { url: '/feed' }, dataString: '{"url":"/x"}' })).toBe('/feed');
+    for (const c of [undefined, {}, { data: null }, { dataString: 'not json' }, { dataString: 'null' }]) {
+      expect(notificationUrl(c)).toBeUndefined();
     }
   });
 });

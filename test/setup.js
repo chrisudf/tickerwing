@@ -8,7 +8,7 @@ jest.mock('@react-native-async-storage/async-storage', () =>
 // 推送：真模块一 import 就去注册设备 token 的监听，还会打一条 Expo Go 的警告。
 // 测试里不碰系统通知，给一份什么都不做的
 jest.mock('expo-notifications', () => ({
-  AndroidImportance: { DEFAULT: 3 },
+  AndroidImportance: { DEFAULT: 3, HIGH: 4 },
   setNotificationHandler: jest.fn(),
   setNotificationChannelAsync: jest.fn(async () => null),
   getPermissionsAsync: jest.fn(async () => ({ granted: false })),
