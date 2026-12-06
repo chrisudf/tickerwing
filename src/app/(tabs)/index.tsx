@@ -171,11 +171,12 @@ function RegimeStrip({ regime }: { regime: Regime }) {
       {cell('VIX', regime.vix?.toFixed(1) ?? '—')}
       {cell('VIX3M', regime.vix3m?.toFixed(1) ?? '—')}
       {cell('VIX/VIX3M', regime.ratio?.toFixed(2) ?? '—')}
+      {/* 字号调大时这一格最先挤：标题只占一行，阶段名最多两行，都靠右 */}
       <View style={[styles.regimeCell, styles.regimeStage]}>
-        <T variant="meta" color="textMuted">
-          期限结构 · {shortDate(regime.as_of)}
+        <T variant="meta" color="textMuted" numberOfLines={1} style={styles.right}>
+          期限结构 {shortDate(regime.as_of)}
         </T>
-        <T variant="small" numberOfLines={1}>
+        <T variant="small" numberOfLines={2} style={styles.right}>
           {regime.stage_label ?? '—'}
         </T>
       </View>
@@ -200,14 +201,15 @@ function WatchRow({ row }: { row: LiveRow }) {
       params: { symbol: row.ticker },
     });
 
-  // 平时和页面同色；按下变灰一点，被拎起来时变成一张浮起的卡片
+  // 平时透明；按下变灰一点，被拎起来时变成一张浮起的卡片。
+  // 平时不能是不透明的页面色：拖动库按小数坐标摆放各行，下一行会压住上一行底下那条 1 像素的分隔线
   const surface = useAnimatedStyle(() => {
     const lifted = activationAnimationProgress.value;
     return {
       backgroundColor: interpolateColor(
         Math.max(lifted, pressed.value * 0.6),
         [0, 1],
-        [theme.background, theme.backgroundElement],
+        [`${theme.backgroundElement}00`, theme.backgroundElement],
       ),
       borderRadius: lifted * Radius.card,
       paddingHorizontal: lifted * Spacing.two,
@@ -354,7 +356,8 @@ const styles = StyleSheet.create({
     marginTop: Spacing.one,
   },
   regimeCell: { gap: 2 },
-  regimeStage: { flex: 1, alignItems: 'flex-end' },
+  regimeStage: { flex: 1, minWidth: 0, alignItems: 'flex-end' },
+  right: { textAlign: 'right' },
   hint: { textAlign: 'center', marginTop: Spacing.three },
 
   row: {

@@ -1,6 +1,15 @@
-import { useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, Share, StyleSheet, TextInput, View } from 'react-native';
+import { useRef, useState } from 'react';
+import {
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Share,
+  StyleSheet,
+  View,
+  type ScrollViewInstance,
+} from 'react-native';
 
+import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { Button, Card, Divider, Placeholder, SectionTitle, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -26,26 +35,31 @@ export default function AdminScreen() {
   const invites = useAdminInvites();
   const users = useAdminUsers();
   const refreshing = invites.isRefetching || users.isRefetching;
+  const scrollRef = useRef<ScrollViewInstance>(null);
   if (me.isPending) return <Placeholder loading />;
   if (!me.data?.user.is_owner) return <Placeholder message="只有管理员能用这一页" />;
   return (
-    <ScrollView
-      style={{ backgroundColor: theme.background }}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
-      contentInsetAdjustmentBehavior="automatic"
-      refreshControl={
-        <RefreshControl
-          refreshing={refreshing}
-          onRefresh={() => {
-            void invites.refetch();
-            void users.refetch();
-          }}
-        />
-      }>
-      <InvitesCard />
-      <UsersCard />
-    </ScrollView>
+    <KeyboardAvoid scrollRef={scrollRef}>
+      <ScrollView
+        ref={scrollRef}
+        automaticallyAdjustKeyboardInsets
+        style={{ backgroundColor: theme.background }}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        contentInsetAdjustmentBehavior="automatic"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              void invites.refetch();
+              void users.refetch();
+            }}
+          />
+        }>
+        <InvitesCard />
+        <UsersCard />
+      </ScrollView>
+    </KeyboardAvoid>
   );
 }
 
@@ -82,7 +96,7 @@ function InvitesCard() {
       <T variant="small" color="textMuted">
         一个码只能注册一个账号，{days} 天内有效。备注只有你看得到，写给谁的就行。
       </T>
-      <TextInput
+      <KeyboardTextInput
         style={[styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.border }]}
         value={note}
         onChangeText={setNote}

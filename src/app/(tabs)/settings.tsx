@@ -1,9 +1,17 @@
 import Constants from 'expo-constants';
 import { Image } from 'expo-image';
 import { Link } from 'expo-router';
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
+import { useRef, useState } from 'react';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  View,
+  type ScrollViewInstance,
+} from 'react-native';
 
+import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { TabScreen, useTabScreenPadding } from '@/components/screen';
 import { TimeField } from '@/components/time-field';
 import { Button, Card, Divider, SectionTitle, T } from '@/components/ui';
@@ -37,96 +45,102 @@ export default function SettingsScreen() {
   const { session, signOut } = useSession();
   const me = useMe();
   const watchlist = useWatchlist();
+  const scrollRef = useRef<ScrollViewInstance>(null);
 
   return (
     <TabScreen>
-      <ScrollView
-        style={{ backgroundColor: theme.background }}
-        contentContainerStyle={[padding, styles.content]}
-        contentInsetAdjustmentBehavior="automatic">
-        <T variant="display">设置</T>
+      <KeyboardAvoid scrollRef={scrollRef}>
+        <ScrollView
+          ref={scrollRef}
+          automaticallyAdjustKeyboardInsets
+          keyboardShouldPersistTaps="handled"
+          style={{ backgroundColor: theme.background }}
+          contentContainerStyle={[padding, styles.content]}
+          contentInsetAdjustmentBehavior="automatic">
+          <T variant="display">设置</T>
 
-        <Card>
-          <SectionTitle>账号</SectionTitle>
-          <Line label="用户" value={me.data?.user.name ?? (me.isPending ? '…' : '—')} />
-          <Divider />
-          <Line label="服务器" value={session?.serverUrl ?? '—'} />
-          <Divider />
-          <Line label="数据" value={scanLine(me.data?.scan)} />
-          {me.data ? <AccountActions user={me.data.user} /> : null}
-        </Card>
-
-        {me.data ? <LoginMethods user={me.data.user} /> : null}
-
-        {me.data?.user.is_owner ? (
           <Card>
-            <SectionTitle>管理</SectionTitle>
+            <SectionTitle>账号</SectionTitle>
+            <Line label="用户" value={me.data?.user.name ?? (me.isPending ? '…' : '—')} />
+            <Divider />
+            <Line label="服务器" value={session?.serverUrl ?? '—'} />
+            <Divider />
+            <Line label="数据" value={scanLine(me.data?.scan)} />
+            {me.data ? <AccountActions user={me.data.user} /> : null}
+          </Card>
+
+          {me.data ? <LoginMethods user={me.data.user} /> : null}
+
+          {me.data?.user.is_owner ? (
+            <Card>
+              <SectionTitle>管理</SectionTitle>
+              <T variant="small" color="textMuted">
+                你是管理员：在这里给家人朋友发邀请码；有人忘了密码，给他生成一个重置码。
+              </T>
+              <Link href="/admin" asChild>
+                <Pressable accessibilityRole="button" accessibilityLabel="邀请和用户" style={styles.link}>
+                  <T color="accent">邀请和用户</T>
+                </Pressable>
+              </Link>
+            </Card>
+          ) : null}
+
+          <Card>
+            <SectionTitle>名单和价值区</SectionTitle>
+            <Line
+              label="名单"
+              value={
+                watchlist.data
+                  ? `${watchlist.data.rows.length} 只 · ${watchlist.data.custom ? '自己改过' : '跟随默认'}`
+                  : '—'
+              }
+            />
+            <Divider />
+            <Line
+              label="默认价值区"
+              value={me.data ? (me.data.default_zones ? '显示' : '不显示，只用自己填的') : '—'}
+            />
             <T variant="small" color="textMuted">
-              你是管理员：在这里给家人朋友发邀请码；有人忘了密码，给他生成一个重置码。
+              价值区先用默认的；在个股页里可以逐只改成自己的，改了以后状态标签按你的区间算。
             </T>
-            <Link href="/admin" asChild>
-              <Pressable accessibilityRole="button" accessibilityLabel="邀请和用户" style={styles.link}>
-                <T color="accent">邀请和用户</T>
+            <Link href="/edit-watchlist" asChild>
+              <Pressable accessibilityRole="button" accessibilityLabel="编辑名单" style={styles.link}>
+                <T color="accent">编辑名单</T>
               </Pressable>
             </Link>
           </Card>
-        ) : null}
 
-        <Card>
-          <SectionTitle>名单和价值区</SectionTitle>
-          <Line
-            label="名单"
-            value={
-              watchlist.data
-                ? `${watchlist.data.rows.length} 只 · ${watchlist.data.custom ? '自己改过' : '跟随默认'}`
-                : '—'
-            }
-          />
-          <Divider />
-          <Line
-            label="默认价值区"
-            value={me.data ? (me.data.default_zones ? '显示' : '不显示，只用自己填的') : '—'}
-          />
-          <T variant="small" color="textMuted">
-            价值区先用默认的；在个股页里可以逐只改成自己的，改了以后状态标签按你的区间算。
-          </T>
-          <Link href="/edit-watchlist" asChild>
-            <Pressable accessibilityRole="button" accessibilityLabel="编辑名单" style={styles.link}>
-              <T color="accent">编辑名单</T>
-            </Pressable>
-          </Link>
-        </Card>
+          <NotifyCard />
 
-        <NotifyCard />
-
-        <Card>
-          <SectionTitle>关于</SectionTitle>
-          <View style={styles.brand}>
-            <Image source={require('@/assets/images/logo.png')} style={styles.brandLogo} contentFit="contain" />
-            <View>
-              <T variant="heading">TickerWing</T>
-              <T variant="small" color="textMuted">
-                版本 {Constants.expoConfig?.version ?? '—'}
-              </T>
+          <Card>
+            <SectionTitle>关于</SectionTitle>
+            <View style={styles.brand}>
+              <Image source={require('@/assets/images/logo.png')} style={styles.brandLogo} contentFit="contain" />
+              <View>
+                <T variant="heading">TickerWing</T>
+                <T variant="small" color="textMuted">
+                  版本 {Constants.expoConfig?.version ?? '—'}
+                </T>
+              </View>
             </View>
-          </View>
-          <Divider />
-          {/* 中文断行写成字符串拼接：JSX 里换行会变成一个空格 */}
-          <T variant="small" color="textSecondary">
-            {'这里的内容是公开数据的整理，不是投资建议：状态、价值区、提醒都是按固定规则算出来的，' +
-              '不考虑你的资金、持仓和承受能力。买卖自己判断。'}
-          </T>
-          <T variant="small" color="textMuted">
-            {'财务、申报、内部人交易来自美国证监会（SEC EDGAR）。自选和个股页的现价是第三方行情，' +
-              '盘前、盘中、盘后跟着更新，可能有几秒到几分钟的延迟，不能当下单依据。' +
-              '状态标签、价值区判断、PE 和提醒按每天开盘后、收盘前的两次扫描算，不随现价实时变。'}
-          </T>
-        </Card>
+            <Divider />
+            {/* 中文断行写成字符串拼接：JSX 里换行会变成一个空格 */}
+            <T variant="small" color="textSecondary">
+              {'这里的内容是公开数据的整理，不是投资建议：状态、价值区、提醒都是按固定规则算出来的，' +
+                '不考虑你的资金、持仓和承受能力。买卖自己判断。'}
+            </T>
+            <T variant="small" color="textMuted">
+              {'财务、申报、内部人交易来自美国证监会（SEC EDGAR）。自选和个股页的现价是第三方行情，' +
+                '盘前、盘中、盘后跟着更新，可能有几秒到几分钟的延迟，不能当下单依据。' +
+                '状态标签、价值区判断、PE 和提醒按每天开盘后、收盘前的两次扫描算，不随现价实时变。'}
+            </T>
+          </Card>
 
-        <View style={styles.signOut}>
-          <Button title="退出登录" kind="danger" onPress={signOut} />
-        </View>
-      </ScrollView>
+          <View style={styles.signOut}>
+            <Button title="退出登录" kind="danger" onPress={signOut} />
+          </View>
+        </ScrollView>
+      </KeyboardAvoid>
     </TabScreen>
   );
 }
@@ -191,7 +205,7 @@ function AccountActions({ user }: { user: User }) {
     onChange: (v: string) => void,
     isNew = false,
   ) => (
-    <TextInput
+    <KeyboardTextInput
       style={input}
       value={value}
       onChangeText={onChange}
@@ -395,7 +409,7 @@ function LoginMethods({ user }: { user: User }) {
       ) : null}
       {emailOpen && !user.email ? (
         <View style={styles.form}>
-          <TextInput
+          <KeyboardTextInput
             style={input}
             value={email}
             onChangeText={setEmail}
@@ -420,7 +434,7 @@ function LoginMethods({ user }: { user: User }) {
               <T variant="small" color="textMuted">
                 {`验证码已发到 ${sendCode.data.sent}，${sendCode.data.minutes} 分钟内有效（也看看垃圾邮件）。`}
               </T>
-              <TextInput
+              <KeyboardTextInput
                 style={input}
                 value={code}
                 onChangeText={setCode}
@@ -669,15 +683,6 @@ const styles = StyleSheet.create({
   timeRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   brandLogo: { width: 44, height: 44 },
-  timeInput: {
-    width: 84,
-    minHeight: 44,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 10,
-    textAlign: 'center',
-    fontSize: 16,
-    fontVariant: ['tabular-nums'],
-  },
   timeSave: { flex: 1, alignItems: 'flex-end' },
   signOut: { marginTop: Spacing.two },
 });

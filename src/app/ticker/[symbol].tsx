@@ -1,7 +1,16 @@
 import { Link, Stack, useCanGoBack, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
-import { Linking, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { useRef, useState } from 'react';
+import {
+  Linking,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  View,
+  type ScrollViewInstance,
+} from 'react-native';
 
+import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { PriceChartCard } from '@/components/price-chart';
 import { TickerIcon } from '@/components/ticker-icon';
 import { Button, Card, Divider, Placeholder, SectionTitle, StateBadge, T } from '@/components/ui';
@@ -59,6 +68,7 @@ export default function TickerScreen() {
 
   const row = useLiveRow(data, ticker);
   const [showTitle, setShowTitle] = useState(false);
+  const scrollRef = useRef<ScrollViewInstance>(null);
 
   const close = () => router.replace('/');
   const canGoBack = useCanGoBack();
@@ -90,41 +100,45 @@ export default function TickerScreen() {
       ) : !data ? (
         <Placeholder message={error?.message ?? '读取失败'} onRetry={() => void refetch()} />
       ) : (
-        <ScrollView
-          style={{ backgroundColor: theme.background }}
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-          scrollEventThrottle={32}
-          onScroll={(e) => {
-            const past = e.nativeEvent.contentOffset.y > TITLE_AFTER_Y;
-            if (past !== showTitle) setShowTitle(past);
-          }}
-          refreshControl={
-            <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={theme.textSecondary} />
-          }>
-          <Quote card={data} row={row ?? data.row} />
-          <PriceChartCard ticker={ticker} zone={data.row.zone} />
-          <ZoneCard card={data} row={row ?? data.row} />
-          <TechCard card={data} />
-          <ValuationCard card={data} />
-          <Link href={{ pathname: '/financials/[symbol]', params: { symbol: ticker } }} asChild>
-            <Pressable accessibilityRole="button" accessibilityLabel={`${ticker} 财务图表`}>
-              <Card style={styles.linkCard}>
-                <View style={styles.flex}>
-                  <T variant="bodyBold">财务图表</T>
-                  <T variant="small" color="textSecondary">
-                    营收、利润率、每股收益、现金流、分部营收
-                  </T>
-                </View>
-                <T color="textMuted">›</T>
-              </Card>
-            </Pressable>
-          </Link>
-          <EventsCard card={data} />
-          <InsiderCard card={data} />
-          <OfferingCard card={data} />
-          <VolumeCard card={data} />
-        </ScrollView>
+        <KeyboardAvoid scrollRef={scrollRef}>
+          <ScrollView
+            ref={scrollRef}
+            automaticallyAdjustKeyboardInsets
+            style={{ backgroundColor: theme.background }}
+            contentContainerStyle={styles.content}
+            keyboardShouldPersistTaps="handled"
+            scrollEventThrottle={32}
+            onScroll={(e) => {
+              const past = e.nativeEvent.contentOffset.y > TITLE_AFTER_Y;
+              if (past !== showTitle) setShowTitle(past);
+            }}
+            refreshControl={
+              <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={theme.textSecondary} />
+            }>
+            <Quote card={data} row={row ?? data.row} />
+            <PriceChartCard ticker={ticker} zone={data.row.zone} />
+            <ZoneCard card={data} row={row ?? data.row} />
+            <TechCard card={data} />
+            <ValuationCard card={data} />
+            <Link href={{ pathname: '/financials/[symbol]', params: { symbol: ticker } }} asChild>
+              <Pressable accessibilityRole="button" accessibilityLabel={`${ticker} 财务图表`}>
+                <Card style={styles.linkCard}>
+                  <View style={styles.flex}>
+                    <T variant="bodyBold">财务图表</T>
+                    <T variant="small" color="textSecondary">
+                      营收、利润率、每股收益、现金流、分部营收
+                    </T>
+                  </View>
+                  <T color="textMuted">›</T>
+                </Card>
+              </Pressable>
+            </Link>
+            <EventsCard card={data} />
+            <InsiderCard card={data} />
+            <OfferingCard card={data} />
+            <VolumeCard card={data} />
+          </ScrollView>
+        </KeyboardAvoid>
       )}
     </>
   );
@@ -239,7 +253,11 @@ function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
       <SectionTitle
         right={
           editing ? null : (
-            <Pressable accessibilityRole="button" onPress={startEdit} hitSlop={8}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={zone?.source === 'user' ? '修改价值区' : '填我自己的价值区'}
+              onPress={startEdit}
+              hitSlop={8}>
               <T variant="small" color="accent">
                 {zone?.source === 'user' ? '修改' : '填我自己的'}
               </T>
@@ -272,7 +290,7 @@ function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
       {editing ? (
         <View style={styles.form}>
           <View style={styles.formRow}>
-            <TextInput
+            <KeyboardTextInput
               style={input}
               value={lo}
               onChangeText={setLo}
@@ -282,7 +300,7 @@ function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
               accessibilityLabel="价值区下沿"
             />
             <T color="textMuted">–</T>
-            <TextInput
+            <KeyboardTextInput
               style={input}
               value={hi}
               onChangeText={setHi}

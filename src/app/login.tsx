@@ -1,8 +1,9 @@
 import { Image } from 'expo-image';
-import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, TextInput, View, type ScrollViewInstance } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { Button, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -42,6 +43,7 @@ export default function LoginScreen() {
   const theme = useTheme();
   const { signInWithPassword, register, resetPassword, signInWithGoogle, forgotPassword, signInWithToken } =
     useSession();
+  const scrollRef = useRef<ScrollViewInstance>(null);
   const [mode, setMode] = useState<Mode>('password');
   const [serverUrl, setServerUrl] = useState(process.env.EXPO_PUBLIC_API_URL ?? '');
   const [username, setUsername] = useState('');
@@ -152,7 +154,7 @@ export default function LoginScreen() {
       <T variant="small" color="textSecondary">
         {label}
       </T>
-      <TextInput
+      <KeyboardTextInput
         style={input}
         value={value}
         onChangeText={onChange}
@@ -167,8 +169,12 @@ export default function LoginScreen() {
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: theme.background }]}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.flex}>
-        <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <KeyboardAvoid scrollRef={scrollRef}>
+        <ScrollView
+          ref={scrollRef}
+          contentContainerStyle={styles.container}
+          keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets>
           <View style={styles.brand}>
             <Image source={require('@/assets/images/logo.png')} style={styles.brandLogo} contentFit="contain" />
             <T variant="heading" style={styles.brandName}>
@@ -271,7 +277,7 @@ export default function LoginScreen() {
             </Pressable>
           ) : null}
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoid>
     </SafeAreaView>
   );
 }
@@ -281,7 +287,6 @@ const styles = StyleSheet.create({
   brand: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: Spacing.two },
   brandLogo: { width: 40, height: 40 },
   brandName: { fontSize: 20, letterSpacing: -0.3 },
-  flex: { flex: 1 },
   container: {
     flexGrow: 1,
     justifyContent: 'center',
