@@ -738,6 +738,7 @@ const CATEGORIES: { key: keyof NotifyPrefs; label: string; hint: string }[] = [
     label: '盘中进出价值区',
     hint: '按实时价：进入价值区、跌破下沿时马上提醒，不等扫描',
   },
+  { key: 'brief', label: '财报速看', hint: '业绩一公布就推：实际数和预期差多少。不等扫描' },
 ];
 
 function NotifyCard() {
@@ -790,7 +791,10 @@ function NotifyCard() {
               notify.data ? `（已登记 ${notify.data.devices} 台）` : ''
             }。`}
       </T>
-      {CATEGORIES.filter((c) => c.key !== 'zone_live' || notify.data?.prefs.zone_live !== undefined).map((c) => (
+      {/* 服务器给了哪几类就列哪几类：老服务器没有「盘中进出价值区」「财报速看」 */}
+      {CATEGORIES.filter(
+        (c) => (c.key !== 'zone_live' && c.key !== 'brief') || notify.data?.prefs[c.key] !== undefined,
+      ).map((c) => (
         <View key={c.key} style={styles.switchRow}>
           <View style={styles.switchText}>
             <T>{c.label}</T>

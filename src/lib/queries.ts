@@ -11,6 +11,8 @@ import {
   fetchAuthConfig,
   request,
   requestOrOld,
+  type AdminEarnings,
+  type AdminEarningsRun,
   type AdminInvite,
   type AdminInvites,
   type AdminUsers,
@@ -21,6 +23,7 @@ import {
   type ChartRange,
   type Company,
   type CompanySearch,
+  type Earnings,
   type Feed,
   type Financials,
   type Freq,
@@ -69,6 +72,8 @@ const keys = {
   sessions: (s: Session) => [cacheScope(s), 'sessions'] as const,
   alerts: (s: Session) => [cacheScope(s), 'alerts'] as const,
   companySearch: (s: Session, q: string) => [cacheScope(s), 'company-search', q] as const,
+  adminEarnings: (s: Session) => [cacheScope(s), 'admin', 'earnings'] as const,
+  earnings: (s: Session, ticker: string) => [cacheScope(s), 'earnings', ticker] as const,
   quotes: (s: Session, tickers: string) => quotesKey(cacheScope(s), tickers),
 };
 
@@ -213,6 +218,28 @@ export function useCard(ticker: string) {
     queryKey: keys.card(s, ticker),
     queryFn: () => request<Card>(s, `/ticker/${encodeURIComponent(ticker)}`),
     refetchInterval: (q) => (q.state.data?.valuation?.pending ? PE_POLL_MS : false),
+  });
+}
+
+/** 老服务器没有这个接口（404）：当成「没有」，页面上不显示这一块，不算出错。 */
+export async function orNullOn404<T>(get: () => Promise<T>): Promise<T | null> {
+  try {
+    return await get();
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+/**
+ * 财报速看：这只票最近一份业绩新闻稿的实际数和预期差距，以及下次财报前的预期。
+ * 服务器只读存好的文件，很快；没有内容的票（ETF、指数）回来的 brief 和 upcoming 都是 null。
+ */
+export function useEarnings(ticker: string) {
+  const s = useAuthed();
+  return useQuery({
+    queryKey: keys.earnings(s, ticker),
+    queryFn: () => orNullOn404(() => request<Earnings>(s, `/earnings/${encodeURIComponent(ticker)}`)),
   });
 }
 
@@ -725,6 +752,16 @@ export function useSessions() {
   });
 }
 
+/** 财报速看的状态：轮询在不在跑、模型配了哪家、最近处理过的几份。老服务器没有就是 null。 */
+export function useAdminEarnings() {
+  const s = useAuthed();
+  return useQuery({
+    queryKey: keys.adminEarnings(s),
+    queryFn: () => orNullOn404(() => request<AdminEarnings>(s, '/admin/earnings')),
+    staleTime: 0,
+  });
+}
+
 /** 让某一台退出（不是当前这台；当前这台用「退出登录」） */
 export function useRevokeSession() {
   const s = useAuthed();
@@ -759,6 +796,28 @@ export function useRevokeOtherSessions() {
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: keys.sessions(s) });
       void qc.invalidateQueries({ queryKey: keys.notify(s) });
+    },
+  });
+}
+
+/** 模型那一步服务器最多等 180 秒，再加上取文件 */
+export const RUN_EARNINGS_TIMEOUT_MS = 240_000;
+
+/** 现在就把一只票最近一份业绩公告跑一遍（不推送）。要去 SEC 取文件再调一次模型，可能要一两分钟。 */
+export function useRunEarnings() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ticker: string) =>
+      request<AdminEarningsRun>(s, '/admin/earnings/run', {
+        method: 'POST',
+        body: { ticker },
+        timeoutMs: RUN_EARNINGS_TIMEOUT_MS,
+      }),
+    onSuccess: (data) => {
+      qc.invalidateQueries({ queryKey: keys.adminEarnings(s) });
+      qc.invalidateQueries({ queryKey: keys.earnings(s, data.record.ticker) });
+      qc.invalidateQueries({ queryKey: keys.feed(s) });
     },
   });
 }

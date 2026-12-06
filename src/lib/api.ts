@@ -180,6 +180,8 @@ export type NotifyPrefs = {
   calendar: boolean;
   /** 盘中按实时价进入 / 跌破价值区就提醒（不等扫描）。老服务器没有这一项 */
   zone_live?: boolean;
+  /** 财报速看：业绩新闻稿一出就推。老服务器没有这一项 */
+  brief?: boolean;
 };
 
 /** 价格提醒：涨到（above）或跌到（below）某个价时推一条。触发一次就停，可以重新开启 */
@@ -223,7 +225,7 @@ export type Tier = 'urgent' | 'important' | 'headline';
 
 export type FeedItem = {
   id: string;
-  kind: 'stop' | 'state' | 'floor' | 'filing' | 'insider' | 'earnings' | 'exdiv';
+  kind: 'stop' | 'state' | 'floor' | 'filing' | 'insider' | 'earnings' | 'exdiv' | 'brief';
   ticker: string;
   date: string | null;
   title: string;
@@ -242,6 +244,112 @@ export type Feed = {
   /** 算进来的最早一份扫描的时间（Unix 秒）；一份都没有是 null */
   history_from?: number | null;
 };
+
+// --------------------------------------------------------------------------
+// 财报速看：业绩新闻稿里的实际数、和预期差多少、要点。数字服务器都排好版了，这里只管摆
+// --------------------------------------------------------------------------
+
+export type BriefVerdict = 'beat' | 'miss' | 'inline';
+
+/** 一项指标：实际、预期、差多少。没有预期可比时 expected / diff / verdict 是 null */
+export type BriefRow = {
+  key: string;
+  label: string;
+  actual: string | null;
+  expected: string | null;
+  diff: string | null;
+  verdict: BriefVerdict | null;
+  verdict_text: string | null;
+  yoy: string | null;
+  /** 默认就摆出来的行；false 的收在「更多指标」里。老服务器没有这一项，当成都摆 */
+  primary?: boolean;
+};
+
+export type BriefStatus = 'complete' | 'no_llm' | 'no_exhibit' | 'no_text' | 'too_long' | 'failed' | 'processing';
+
+export type Brief = {
+  accession: string;
+  ticker: string;
+  company: string | null;
+  form: string | null;
+  filed: string | null;
+  /** 文件到 SEC 的时间（ISO，带时区） */
+  accepted_at: string;
+  /** 不是 complete 时没有 rows，title / body 里是事先存的预期和原因 */
+  status: BriefStatus;
+  title: string;
+  body: string;
+  report_type: string | null;
+  fiscal_period: string | null;
+  summary: string | null;
+  rows: BriefRow[];
+  /** 模型挑的要点，每条的出处都在新闻稿里核对过 */
+  points: { text: string; quote: string }[];
+  /** 这家公司最受关注的几个经营数字（分部营收、交付量……） */
+  highlights: { label: string; raw: string; unit: string; quote: string }[];
+  notes: string[];
+  sources: { label: string; raw: string; quote: string }[];
+  urls: { index: string | null; exhibit: string | null };
+  /** 用来比的那份预期是什么时候存的 */
+  consensus_at: string | null;
+  model: string | null;
+};
+
+/** 下次财报之前的一致预期 */
+export type EarningsUpcoming = {
+  date: string | null;
+  taken_at: string | null;
+  revenue: string | null;
+  eps: string | null;
+  analysts: number | null;
+};
+
+export type Earnings = {
+  ticker: string;
+  brief: Brief | null;
+  upcoming: EarningsUpcoming | null;
+  /** 服务器有没有在盯业绩公告 */
+  watching: boolean;
+  /** 服务器配没配模型 */
+  llm: boolean;
+};
+
+export type LlmSpec = {
+  provider: string;
+  model: string | null;
+  base_url: string | null;
+  has_key: boolean;
+  problem: string | null;
+};
+
+export type AdminEarningsRow = {
+  accession: string;
+  ticker: string;
+  accepted_at: string | null;
+  completed_at: string | null;
+  status: BriefStatus;
+  error: string | null;
+  title: string | null;
+  body: string | null;
+  provider: string | null;
+  model: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  /** 没成功的那几次尝试，各一句话 */
+  attempts: { provider: string; model: string | null; error: string }[];
+  dropped: { field: string; reason: string }[];
+};
+
+export type AdminEarnings = {
+  enabled: boolean;
+  watching: boolean;
+  status: { last_tick?: string; tickers?: number; hot?: string[]; poll_failures?: number; error?: string };
+  llm: { enabled: boolean; primary: LlmSpec | null; fallback: LlmSpec | null; problem: string | null };
+  heartbeat: { configured: boolean; last_ok: string | null; error: string | null };
+  recent: AdminEarningsRow[];
+};
+
+export type AdminEarningsRun = { record: AdminEarningsRow; brief: Brief };
 
 export type Valuation = {
   asof?: string | null;
