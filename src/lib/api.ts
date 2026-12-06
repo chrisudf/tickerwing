@@ -4,7 +4,20 @@
  */
 import type { Risk } from '@/lib/risk';
 
-export type Session = { serverUrl: string; token: string };
+export type Session = {
+  serverUrl: string;
+  token: string;
+  /** 登录的是谁（用户名）。只用来给本机缓存分区；老版本存下来的登录信息里没有，启动时补上 */
+  user?: string;
+};
+
+/**
+ * 本机缓存按「哪台服务器上的哪个人」分开：同一台手机先后登录两个账号，后一个人读不到前一个人
+ * 缓存里的名单和价值区。还不知道用户名时（老版本留下的登录信息）只按服务器分。
+ */
+export function cacheScope(s: Pick<Session, 'serverUrl' | 'user'>): string {
+  return s.user ? `${s.serverUrl}#${s.user}` : s.serverUrl;
+}
 
 export type StateCode =
   | 'UPTREND'

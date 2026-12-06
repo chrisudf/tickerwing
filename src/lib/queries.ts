@@ -1,10 +1,12 @@
 /**
- * 每屏一个查询。键里带服务器地址：换服务器或换账号后不会读到上一个的缓存。
+ * 每屏一个查询。键的第一段是 cacheScope（服务器地址 + 用户名）：换服务器或换账号后
+ * 不会读到上一个的缓存。
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import {
   ApiError,
+  cacheScope,
   fetchAuthConfig,
   request,
   type AdminInvite,
@@ -42,22 +44,22 @@ function useAuthed(): Session {
 }
 
 const keys = {
-  me: (s: Session) => [s.serverUrl, 'me'] as const,
-  authConfig: (s: Session) => [s.serverUrl, 'auth-config'] as const,
-  watchlist: (s: Session) => [s.serverUrl, 'watchlist'] as const,
-  feed: (s: Session) => [s.serverUrl, 'feed'] as const,
-  card: (s: Session, ticker: string) => [s.serverUrl, 'card', ticker] as const,
-  notify: (s: Session) => [s.serverUrl, 'notify'] as const,
-  financials: (s: Session, ticker: string, freq: Freq) => [s.serverUrl, 'financials', ticker, freq] as const,
-  segments: (s: Session, ticker: string, freq: Freq) => [s.serverUrl, 'segments', ticker, freq] as const,
-  insider: (s: Session, ticker: string) => [s.serverUrl, 'insider', ticker] as const,
-  offering: (s: Session, ticker: string) => [s.serverUrl, 'offering', ticker] as const,
-  f13: (s: Session, ticker: string) => [s.serverUrl, 'f13', ticker] as const,
-  chart: (s: Session, ticker: string, range: ChartRange) => [s.serverUrl, 'chart', ticker, range] as const,
-  thisDevice: (s: Session) => [s.serverUrl, 'this-device'] as const,
-  adminInvites: (s: Session) => [s.serverUrl, 'admin', 'invites'] as const,
-  adminUsers: (s: Session) => [s.serverUrl, 'admin', 'users'] as const,
-  quotes: (s: Session, tickers: string) => quotesKey(s.serverUrl, tickers),
+  me: (s: Session) => [cacheScope(s), 'me'] as const,
+  authConfig: (s: Session) => [cacheScope(s), 'auth-config'] as const,
+  watchlist: (s: Session) => [cacheScope(s), 'watchlist'] as const,
+  feed: (s: Session) => [cacheScope(s), 'feed'] as const,
+  card: (s: Session, ticker: string) => [cacheScope(s), 'card', ticker] as const,
+  notify: (s: Session) => [cacheScope(s), 'notify'] as const,
+  financials: (s: Session, ticker: string, freq: Freq) => [cacheScope(s), 'financials', ticker, freq] as const,
+  segments: (s: Session, ticker: string, freq: Freq) => [cacheScope(s), 'segments', ticker, freq] as const,
+  insider: (s: Session, ticker: string) => [cacheScope(s), 'insider', ticker] as const,
+  offering: (s: Session, ticker: string) => [cacheScope(s), 'offering', ticker] as const,
+  f13: (s: Session, ticker: string) => [cacheScope(s), 'f13', ticker] as const,
+  chart: (s: Session, ticker: string, range: ChartRange) => [cacheScope(s), 'chart', ticker, range] as const,
+  thisDevice: (s: Session) => [cacheScope(s), 'this-device'] as const,
+  adminInvites: (s: Session) => [cacheScope(s), 'admin', 'invites'] as const,
+  adminUsers: (s: Session) => [cacheScope(s), 'admin', 'users'] as const,
+  quotes: (s: Session, tickers: string) => quotesKey(cacheScope(s), tickers),
 };
 
 export function useMe() {
@@ -88,8 +90,19 @@ export const QUOTE_POLL_MS = 15_000;          // 盘前、盘中、盘后
 export const QUOTE_IDLE_MS = 5 * 60_000;      // 休市时
 
 /** 一份名单的报价缓存键。推送（lib/stream）收到的价也写进这里。 */
-export function quotesKey(serverUrl: string, tickers: string) {
-  return [serverUrl, QUOTES_KEY, tickers] as const;
+export function quotesKey(scope: string, tickers: string) {
+  return [scope, QUOTES_KEY, tickers] as const;
+}
+
+/**
+ * 哪些查询的结果存到本机（没网时还能看到上一份）。不存的：
+ * - 实时报价：离线打开时不该把几天前的报价当成实时的
+ * - 管理页（别人的用户名、登录情况）和 /me（邮箱）：离线用不上，没必要明文留在手机上
+ */
+const NO_PERSIST: ReadonlySet<unknown> = new Set([QUOTES_KEY, 'admin', 'me']);
+
+export function shouldPersistQuery(queryKey: readonly unknown[], status: string): boolean {
+  return status === 'success' && !NO_PERSIST.has(queryKey[1]);
 }
 
 /** 服务器 /quotes 一次最多问这么多只（名单最多 100 只，所以要分批）。 */
@@ -180,7 +193,7 @@ export function useSaveWatchlist() {
     onSuccess: (data) => {
       qc.setQueryData(keys.watchlist(s), data);
       qc.invalidateQueries({ queryKey: keys.feed(s) });
-      qc.invalidateQueries({ queryKey: [s.serverUrl, 'card'] });
+      qc.invalidateQueries({ queryKey: [cacheScope(s), 'card'] });
     },
   });
 }

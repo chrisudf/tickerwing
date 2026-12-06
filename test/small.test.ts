@@ -1,8 +1,12 @@
 import { describe, expect, test } from '@jest/globals';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { tileColor, tileLetters } from '@/components/ticker-icon';
 import { zoneBarPosition } from '@/components/zone-bar';
+import { cacheScope } from '@/lib/api';
+import { forgetPushToken, registeredToken } from '@/lib/device';
 import { notificationUrl, safeTarget } from '@/lib/push';
+import { QUOTES_KEY, shouldPersistQuery } from '@/lib/queries';
 import { parseSession } from '@/lib/session';
 
 describe('价值区横条上的圆点', () => {
@@ -101,5 +105,45 @@ describe('本机存的登录信息', () => {
     for (const raw of [null, '', 'not json', '{}', '{"serverUrl":"https://a.test"}', '{"serverUrl":1,"token":"t"}', 'null', '[]']) {
       expect(parseSession(raw)).toBeNull();
     }
+  });
+});
+
+describe('本机缓存按人分开', () => {
+  test('登录信息里的用户名留着，别的字段不留', () => {
+    expect(parseSession('{"serverUrl":"https://a.test","token":"t","user":"dana","x":1}')).toEqual({
+      serverUrl: 'https://a.test',
+      token: 't',
+      user: 'dana',
+    });
+    // 用户名不是字符串、是空的：当作没有
+    expect(parseSession('{"serverUrl":"https://a.test","token":"t","user":7}')).toEqual({
+      serverUrl: 'https://a.test',
+      token: 't',
+    });
+  });
+
+  test('缓存范围带用户名；还不知道用户名时只按服务器分', () => {
+    expect(cacheScope({ serverUrl: 'https://a.test', user: 'dana' })).toBe('https://a.test#dana');
+    expect(cacheScope({ serverUrl: 'https://a.test', user: 'amy' })).not.toBe(
+      cacheScope({ serverUrl: 'https://a.test', user: 'dana' }),
+    );
+    expect(cacheScope({ serverUrl: 'https://a.test' })).toBe('https://a.test');
+  });
+
+  test('实时报价、管理页、/me 不存到本机，别的成功结果才存', () => {
+    const scope = 'https://a.test#dana';
+    expect(shouldPersistQuery([scope, 'watchlist'], 'success')).toBe(true);
+    expect(shouldPersistQuery([scope, 'card', 'NVDA'], 'success')).toBe(true);
+    expect(shouldPersistQuery([scope, 'watchlist'], 'error')).toBe(false);
+    expect(shouldPersistQuery([scope, QUOTES_KEY, 'NVDA'], 'success')).toBe(false);
+    expect(shouldPersistQuery([scope, 'admin', 'users'], 'success')).toBe(false);
+    expect(shouldPersistQuery([scope, 'me'], 'success')).toBe(false);
+  });
+
+  test('删号后本机的推送登记也清掉', async () => {
+    await AsyncStorage.setItem('push-token', 'ExponentPushToken[x]');
+    expect(await registeredToken()).toBe('ExponentPushToken[x]');
+    await forgetPushToken();
+    expect(await registeredToken()).toBeNull();
   });
 });
