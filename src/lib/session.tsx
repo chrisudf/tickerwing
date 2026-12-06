@@ -12,8 +12,15 @@ type SessionContextValue = {
   signInWithPassword: (serverUrl: string, username: string, password: string) => Promise<void>;
   /** 用邀请码注册，成功后直接登录；失败抛 ApiError */
   register: (serverUrl: string, invite: string, username: string, password: string) => Promise<void>;
-  /** 凭管理员给的重置码设新密码，成功后直接登录；失败抛 ApiError */
+  /** 凭重置码（管理员给的或邮件收到的）设新密码，成功后直接登录；失败抛 ApiError。username 也可填邮箱 */
   resetPassword: (serverUrl: string, username: string, code: string, password: string) => Promise<void>;
+  /**
+   * 用 Google 的 ID token 登录。这个 Google 账号还没有对应的用户时抛 ApiError（409, code=need_invite），
+   * 再带上邀请码和用户名调一次就开号。
+   */
+  signInWithGoogle: (serverUrl: string, idToken: string, invite?: string, username?: string) => Promise<void>;
+  /** 忘记密码：让服务器往这个用户名 / 邮箱绑定的邮箱发重置码。返回有效分钟数 */
+  forgotPassword: (serverUrl: string, login: string) => Promise<number>;
   /** 用服务器上发的 token 登录：先向服务器验一遍，通过了才存；失败抛 ApiError */
   signInWithToken: (serverUrl: string, token: string) => Promise<void>;
   /** 退出：摘掉这台设备的推送、让服务器作废这个 token、清本机 */
@@ -96,6 +103,27 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     await adopt({ serverUrl: url, token: result.token });
   };
 
+  const signInWithGoogle = async (serverUrl: string, idToken: string, invite?: string, username?: string) => {
+    const url = serverOrThrow(serverUrl);
+    const body: Record<string, string> = { id_token: idToken };
+    if (invite !== undefined) {
+      if (!invite.trim() || !username?.trim()) throw new ApiError(0, '请填邀请码和用户名');
+      body.invite = invite.trim();
+      body.username = username.trim();
+    }
+    const result = await publicPost<AuthResult>(url, '/auth/google', body);
+    await adopt({ serverUrl: url, token: result.token });
+  };
+
+  const forgotPassword = async (serverUrl: string, login: string) => {
+    const url = serverOrThrow(serverUrl);
+    if (!login.trim()) throw new ApiError(0, '请填用户名或邮箱');
+    const r = await publicPost<{ ok: boolean; minutes: number }>(url, '/auth/forgot', {
+      login: login.trim(),
+    });
+    return r.minutes;
+  };
+
   const signInWithToken = async (serverUrl: string, token: string) => {
     const next: Session = { serverUrl: serverOrThrow(serverUrl), token: token.trim() };
     if (!next.token) throw new ApiError(0, '请填 token');
@@ -120,7 +148,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   return (
     <SessionContext
-      value={{ session, isLoading, signInWithPassword, register, resetPassword, signInWithToken, signOut, forget }}>
+      value={{
+        session,
+        isLoading,
+        signInWithPassword,
+        register,
+        resetPassword,
+        signInWithGoogle,
+        forgotPassword,
+        signInWithToken,
+        signOut,
+        forget,
+      }}>
       {children}
     </SessionContext>
   );

@@ -1,18 +1,19 @@
 import { Image } from 'expo-image';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Button, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import { ApiError } from '@/lib/api';
+import { ApiError, fetchAuthConfig, normalizeServerUrl, type AuthConfig } from '@/lib/api';
+import { GoogleCancelled, googleAvailable, googleIdToken } from '@/lib/google';
 import { useSession } from '@/lib/session';
 
-type Mode = 'password' | 'register' | 'token' | 'reset';
+type Mode = 'password' | 'register' | 'token' | 'reset' | 'google';
 
-/** 顶上的三个切换按钮；忘记密码不占按钮，从密码登录下面的链接进 */
-const MODES: { key: Exclude<Mode, 'reset'>; label: string; submit: string; hint: string }[] = [
+/** 顶上的三个切换按钮；忘记密码、Google 首次注册不占按钮 */
+const MODES: { key: Exclude<Mode, 'reset' | 'google'>; label: string; submit: string; hint: string }[] = [
   { key: 'password', label: '密码登录', submit: '登录', hint: '用注册时设的用户名和密码。' },
   { key: 'register', label: '注册', submit: '注册并登录', hint: '需要一个邀请码，找服务器的管理员要。' },
   { key: 'token', label: '用 token', submit: '登录', hint: 'token 在服务器上用命令行发，自己用最省事。' },
@@ -25,9 +26,22 @@ const RESET = {
   hint: '找管理员要一个重置码（15 分钟内有效），填上用户名、重置码和新密码。别的设备会全部退出登录。',
 };
 
+/** 服务器能发邮件时，重置页的说明换成这个 */
+const RESET_MAIL_HINT =
+  '填用户名或绑定的邮箱，点「发重置码到邮箱」；收到后填上重置码和新密码。' +
+  '没绑邮箱的，找管理员要重置码。别的设备会全部退出登录。';
+
+const GOOGLE = {
+  key: 'google' as const,
+  label: 'Google 注册',
+  submit: '注册并登录',
+  hint: '这个 Google 账号还没有注册过：填管理员给的邀请码，再起一个用户名。以后点「用 Google 登录」就能进来。',
+};
+
 export default function LoginScreen() {
   const theme = useTheme();
-  const { signInWithPassword, register, resetPassword, signInWithToken } = useSession();
+  const { signInWithPassword, register, resetPassword, signInWithGoogle, forgotPassword, signInWithToken } =
+    useSession();
   const [mode, setMode] = useState<Mode>('password');
   const [serverUrl, setServerUrl] = useState(process.env.EXPO_PUBLIC_API_URL ?? '');
   const [username, setUsername] = useState('');
@@ -38,11 +52,73 @@ export default function LoginScreen() {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const current = mode === 'reset' ? RESET : MODES.find((m) => m.key === mode)!;
+  const [info, setInfo] = useState<string | null>(null);
+  /** 服务器开了哪些登录方式，连同是哪个地址问到的：地址一改，旧的就不算数 */
+  const [fetched, setFetched] = useState<{ url: string; config: AuthConfig } | null>(null);
+  const config = fetched && fetched.url === normalizeServerUrl(serverUrl) ? fetched.config : null;
+  /** 首次 Google 登录要补邀请码时，先把拿到的 ID token 留着 */
+  const [googleToken, setGoogleToken] = useState<string | null>(null);
+  const current = mode === 'reset' ? RESET : mode === 'google' ? GOOGLE : MODES.find((m) => m.key === mode)!;
   const newPassword = mode === 'register' || mode === 'reset';
+  const canGoogle = !!config?.google_client_id && googleAvailable();
   const switchTo = (m: Mode) => {
     setMode(m);
     setError(null);
+    setInfo(null);
+  };
+
+  // 服务器开了哪些登录方式：地址改了等一下再问，问不到就当都没开
+  useEffect(() => {
+    const url = normalizeServerUrl(serverUrl);
+    if (!url) return;
+    let alive = true;
+    const t = setTimeout(() => {
+      fetchAuthConfig(url)
+        .then((c) => alive && setFetched({ url, config: c }))
+        .catch(() => {});
+    }, 400);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [serverUrl]);
+
+  const google = async () => {
+    if (!config?.google_client_id) return;
+    setError(null);
+    setInfo(null);
+    setBusy(true);
+    try {
+      const idToken = await googleIdToken(config.google_client_id);
+      try {
+        await signInWithGoogle(serverUrl, idToken);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'need_invite') {
+          setGoogleToken(idToken);
+          switchTo('google');
+          setBusy(false);
+          return;
+        }
+        throw e;
+      }
+    } catch (e) {
+      if (!(e instanceof GoogleCancelled)) setError(e instanceof Error ? e.message : 'Google 登录失败');
+      setBusy(false);
+    }
+  };
+
+  const sendResetMail = async () => {
+    setError(null);
+    setInfo(null);
+    setBusy(true);
+    try {
+      const minutes = await forgotPassword(serverUrl, username);
+      setInfo(`如果这个账号绑了邮箱，重置码已经发过去了（${minutes} 分钟内有效，也看看垃圾邮件）。`);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : '发送失败');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const submit = async () => {
@@ -56,6 +132,7 @@ export default function LoginScreen() {
       if (mode === 'password') await signInWithPassword(serverUrl, username, password);
       else if (mode === 'register') await register(serverUrl, invite, username, password);
       else if (mode === 'reset') await resetPassword(serverUrl, username, code, password);
+      else if (mode === 'google') await signInWithGoogle(serverUrl, googleToken ?? '', invite, username);
       else await signInWithToken(serverUrl, token);
       // 成功后根布局的守卫会自动切到主界面
     } catch (e) {
@@ -98,9 +175,11 @@ export default function LoginScreen() {
               TickerWing
             </T>
           </View>
-          <T variant="display">{mode === 'register' ? '注册' : mode === 'reset' ? '重置密码' : '登录'}</T>
+          <T variant="display">
+            {mode === 'register' || mode === 'google' ? '注册' : mode === 'reset' ? '重置密码' : '登录'}
+          </T>
 
-          {mode !== 'reset' ? (
+          {mode !== 'reset' && mode !== 'google' ? (
             <View style={[styles.toggle, { backgroundColor: theme.backgroundElement }]}>
               {MODES.map((m) => {
                 const selected = m.key === mode;
@@ -120,20 +199,24 @@ export default function LoginScreen() {
               })}
             </View>
           ) : null}
-          <T color="textSecondary">{current.hint}</T>
+          <T color="textSecondary">{mode === 'reset' && config?.mail ? RESET_MAIL_HINT : current.hint}</T>
 
           {field('服务器地址', serverUrl, setServerUrl, { placeholder: 'https://example.com', keyboardType: 'url' })}
 
-          {mode === 'register'
+          {mode === 'register' || mode === 'google'
             ? field('邀请码', invite, setInvite, { placeholder: '管理员给的那一串' })
             : null}
           {mode !== 'token'
-            ? field('用户名', username, setUsername, {
-                placeholder: mode === 'register' ? '3–32 位，字母、数字和 . _ -' : undefined,
+            ? field(mode === 'reset' && config?.mail ? '用户名或邮箱' : '用户名', username, setUsername, {
+                placeholder: mode === 'register' || mode === 'google' ? '3–32 位，字母、数字和 . _ -' : undefined,
                 autoComplete: 'username',
                 textContentType: 'username',
+                keyboardType: mode === 'reset' && config?.mail ? 'email-address' : 'default',
               })
             : null}
+          {mode === 'reset' && config?.mail ? (
+            <Button title="发重置码到邮箱" kind="secondary" onPress={sendResetMail} busy={busy} />
+          ) : null}
           {mode === 'reset'
             ? field('重置码', code, setCode, {
                 placeholder: '8 位，不分大小写',
@@ -142,7 +225,7 @@ export default function LoginScreen() {
                 textContentType: 'oneTimeCode',
               })
             : null}
-          {mode !== 'token'
+          {mode !== 'token' && mode !== 'google'
             ? field(mode === 'reset' ? '新密码' : '密码', password, setPassword, {
                 placeholder: newPassword ? '至少 8 位' : undefined,
                 secureTextEntry: true,
@@ -168,15 +251,19 @@ export default function LoginScreen() {
             : null}
 
           {error ? <T color="down">{error}</T> : null}
+          {info ? <T color="textSecondary">{info}</T> : null}
           <Button title={current.submit} onPress={submit} busy={busy} />
+          {canGoogle && (mode === 'password' || mode === 'register') ? (
+            <Button title="用 Google 登录" kind="secondary" onPress={google} busy={busy} />
+          ) : null}
           {mode === 'password' || mode === 'register' ? (
             <Pressable accessibilityRole="button" accessibilityLabel="忘记密码" onPress={() => switchTo('reset')}>
               <T variant="small" color="accent">
-                忘记密码？找管理员要一个重置码
+                {config?.mail ? '忘记密码？用邮箱重置' : '忘记密码？找管理员要一个重置码'}
               </T>
             </Pressable>
           ) : null}
-          {mode === 'reset' ? (
+          {mode === 'reset' || mode === 'google' ? (
             <Pressable accessibilityRole="button" accessibilityLabel="返回登录" onPress={() => switchTo('password')}>
               <T variant="small" color="accent">
                 返回登录

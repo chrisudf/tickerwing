@@ -86,9 +86,16 @@ export type Quotes = { quotes: Record<string, Quote | null>; source: string };
 export type User = {
   name: string;
   is_owner: boolean;
-  /** 命令行建的账号没有密码：不能在 app 里改密码和删号 */
+  /** 命令行建的、用 Google 注册的账号没有密码 */
   has_password: boolean;
+  /** 验证过的邮箱（找回密码发到这里）；老服务器没有这个字段 */
+  email?: string | null;
+  /** 绑定的 Google 账号的邮箱；没绑是 null */
+  google?: string | null;
 };
+
+/** 登录页开哪些按钮：服务器给的 Google Web 客户端 ID（没开是 null）、能不能发邮件 */
+export type AuthConfig = { google_client_id: string | null; mail: boolean };
 
 /** 注册、密码登录、重置密码的返回 */
 export type AuthResult = { token: string; user: User };
@@ -402,9 +409,21 @@ const TIMEOUT_MS = 15_000;
 /** 分部营收第一次要逐份下载申报，服务器说约 10–60 秒 */
 export const SLOW_TIMEOUT_MS = 90_000;
 
-/** 不用登录的两个接口（注册、密码登录）走这个 */
+/** 不用登录的接口（注册、各种登录、找回密码）走这个 */
 export function publicPost<T>(serverUrl: string, path: string, body: unknown): Promise<T> {
   return request<T>({ serverUrl, token: '' }, path, { method: 'POST', body });
+}
+
+/** 服务器开了哪些登录方式。老服务器没有这个接口（404）就当都没开 */
+export async function fetchAuthConfig(serverUrl: string): Promise<AuthConfig> {
+  try {
+    return await request<AuthConfig>({ serverUrl, token: '' }, '/auth/config', {
+      timeoutMs: 8_000,
+    });
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return { google_client_id: null, mail: false };
+    throw e;
+  }
 }
 
 export async function request<T>(

@@ -12,7 +12,7 @@ app 的名字是 TickerWing（2026-12-03 定的）；目录名和 `package.json`
 
 | 页面 | 内容 |
 |---|---|
-| 登录 | 三种方式：用户名密码、用邀请码注册、用服务器发的 token。登录信息存系统钥匙串 |
+| 登录 | 用户名密码、用邀请码注册、Google 登录（首次也要邀请码）、用服务器发的 token。忘了密码可以发重置码到绑定的邮箱。登录信息存系统钥匙串 |
 | 自选 | 市场状态（VIX、期限结构）、每只票的图标、公司名、**实时**现价、涨跌（盘前 / 盘后价另起一行，跳价闪绿 / 红）、状态、相对价值区的位置、PE 分位、财报日；**长按一行拖动排序** |
 | 个股卡片 | 报价和状态、价值区（可改成自己的）、相对均线的位置、估值、近 7 天申报、内部人、增发和 ATM、成交量分布 |
 | 内部人交易 | 近一年 Form 4 的全部交易：买入 / 卖出 / 计划卖出的汇总，逐笔明细，点开是 SEC 原文 |
@@ -225,7 +225,7 @@ npx expo-doctor
 
 ### 测试
 
-`npm test` 跑 `test/` 下的 11 个文件、110 个用例，一两秒跑完，不联网、不需要模拟器：
+`npm test` 跑 `test/` 下的 15 个文件、137 个用例，一两秒跑完，不联网、不需要模拟器：
 
 | 文件 | 测什么 |
 |---|---|
@@ -239,6 +239,7 @@ npx expo-doctor
 | `selection.test.ts` | 编辑名单的多选：勾一只、全选 / 取消全选、批量移除后其余顺序不变 |
 | `admin.test.ts` | 管理页：邀请码状态（未用 / 已用 / 过期）、最近活跃的说法、重置码分组、分享出去的话 |
 | `release-signing.test.ts` | 出包时把 release 的签名换成正式密钥：只改 release、跑两次一样、模板对不上就报错 |
+| `google-login.test.ts` | Google 登录封装（没原生模块、取消、没 Play 服务、换号）；`/auth/config` 老服务器 404 当没开 |
 | `components.test.tsx` | 图标（没登录 / 取图 / 取不到换字母方块）、状态标签、按钮、占位页 |
 
 为了能测，把几段算法从页面里拎成了单独的函数（`zoneBarPosition`、`reorderRows`、`groupByDate`、
@@ -283,7 +284,22 @@ base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。PR 构建和别�
 - 有人丢了手机：点他的名字 →「所有设备退出」，那台手机上的登录和推送都失效。
 - 一台设备 90 天没打开过 app 会自动退出登录（服务器 `MOBILE_TOKEN_IDLE_DAYS`）。
 
-没有邮箱验证和自助找回，所以注册只开邀请码。接口见后端 `docs/mobile-api.md`。
+**Google 登录和邮箱**（服务器配了才显示，登录页先问 `/auth/config`）：
+
+- 登录页「用 Google 登录」：绑过的直接进；第一次用的新人要填邀请码、起用户名，开出的号没有密码。
+  已有账号的在设置 → 登录方式里「绑定」Google。没密码的人改密码 / 删号时改用 Google 确认一次。
+- 设置 → 登录方式 →「绑定」邮箱：发 6 位验证码，填对了才生效。忘了密码时登录页填用户名或邮箱，
+  点「发重置码到邮箱」，收到后照旧填重置码和新密码。没绑邮箱的还是找管理员要重置码。
+- Google 登录用原生模块 `@react-native-google-signin/google-signin`，**Expo Go 里没有**，只在自己打的包里有；
+  Expo Go 里按钮不显示。Google Cloud 项目 `tickerwing` 里建了 Web 客户端（ID token 的 aud，服务器的
+  `MOBILE_GOOGLE_CLIENT_IDS` 第一个）和两个 Android 客户端（包名 + 正式签名 / debug 签名的 SHA-1）。
+  换签名密钥要同步加一个 Android 客户端，否则 Google 登录报 DEVELOPER_ERROR。
+  **iOS 还没配**：插件现在按 Firebase 方式注册，只有安卓的 google-services.json。将来在 Mac 上出 iOS 包时，
+  要在同一个 Google Cloud 项目建 iOS 客户端，在 app.json 给插件传 `iosUrlScheme`（或加 iOS 的 GoogleService-Info.plist），
+  服务器的 `MOBILE_GOOGLE_CLIENT_IDS` 不用改（iOS 拿到的 ID token aud 也是 Web 客户端）。
+- 发信走 Resend（服务器 `RESEND_API_KEY`、`MOBILE_MAIL_FROM`）。
+
+注册仍然只开邀请码：开放注册等于谁都能来占服务器的 SEC 配额和行情额度。接口见后端 `docs/mobile-api.md`。
 
 ## 别的用户加的票
 

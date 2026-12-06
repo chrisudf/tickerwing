@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import {
   ApiError,
+  fetchAuthConfig,
   request,
   type AdminInvite,
   type AdminInvites,
@@ -27,6 +28,7 @@ import {
   type Quotes,
   type Segments,
   type Session,
+  type User,
   type Watchlist,
 } from '@/lib/api';
 import { disablePush, enablePush, registeredToken } from '@/lib/device';
@@ -40,6 +42,7 @@ function useAuthed(): Session {
 
 const keys = {
   me: (s: Session) => [s.serverUrl, 'me'] as const,
+  authConfig: (s: Session) => [s.serverUrl, 'auth-config'] as const,
   watchlist: (s: Session) => [s.serverUrl, 'watchlist'] as const,
   feed: (s: Session) => [s.serverUrl, 'feed'] as const,
   card: (s: Session, ticker: string) => [s.serverUrl, 'card', ticker] as const,
@@ -359,12 +362,68 @@ export function useCompanyLookup() {
 }
 
 /** 改密码。成功后别的设备的登录会失效，这台不受影响。 */
+/** 改密码。没设过密码的 Google 用户不带 old，带刚拿到的 Google id_token 代替 */
 export function useChangePassword() {
   const s = useAuthed();
+  const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { old: string; new: string }) =>
+    mutationFn: (body: { old?: string; new: string; id_token?: string }) =>
       request<{ ok: boolean }>(s, '/me/password', { method: 'POST', body }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.me(s) }),
   });
+}
+
+/** 服务器开了哪些登录方式（设置页决定显示绑定 Google / 绑定邮箱） */
+export function useAuthConfig() {
+  const s = useAuthed();
+  return useQuery({ queryKey: keys.authConfig(s), queryFn: () => fetchAuthConfig(s.serverUrl) });
+}
+
+/** 改账号绑定（Google / 邮箱）后服务器回新的 user，直接写进 /me 的缓存 */
+function useAccountMutation<V>(fn: (s: Session, v: V) => Promise<{ user: User }>) {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: V) => fn(s, v),
+    onSuccess: ({ user }) =>
+      qc.setQueryData<Me>(keys.me(s), (old) => (old ? { ...old, user } : old)),
+  });
+}
+
+export function useLinkGoogle() {
+  return useAccountMutation((s, idToken: string) =>
+    request<{ user: User }>(s, '/me/google', { method: 'POST', body: { id_token: idToken } }),
+  );
+}
+
+export function useUnlinkGoogle() {
+  return useAccountMutation((s, _: void) =>
+    request<{ user: User }>(s, '/me/google', { method: 'DELETE' }),
+  );
+}
+
+/** 绑定邮箱第一步：发验证码 */
+export function useSendEmailCode() {
+  const s = useAuthed();
+  return useMutation({
+    mutationFn: (email: string) =>
+      request<{ sent: string; minutes: number }>(s, '/me/email', {
+        method: 'POST',
+        body: { email },
+      }),
+  });
+}
+
+export function useVerifyEmail() {
+  return useAccountMutation((s, code: string) =>
+    request<{ user: User }>(s, '/me/email/verify', { method: 'POST', body: { code } }),
+  );
+}
+
+export function useRemoveEmail() {
+  return useAccountMutation((s, _: void) =>
+    request<{ user: User }>(s, '/me/email', { method: 'DELETE' }),
+  );
 }
 
 // --------------------------------------------------------------------------
@@ -428,7 +487,7 @@ export function useSignOutUser() {
 export function useDeleteAccount() {
   const s = useAuthed();
   return useMutation({
-    mutationFn: (password: string) =>
-      request<{ ok: boolean }>(s, '/me/delete', { method: 'POST', body: { password } }),
+    mutationFn: (proof: { password?: string; id_token?: string }) =>
+      request<{ ok: boolean }>(s, '/me/delete', { method: 'POST', body: proof }),
   });
 }
