@@ -13,6 +13,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
 import { ApiError } from '@/lib/api';
 import { syncPush } from '@/lib/device';
+import { forgetFeedSeen } from '@/lib/unread';
 import { shouldPersistQuery } from '@/lib/queries';
 import { configureNotifications, useNotificationRouting } from '@/lib/push';
 import { SessionProvider, useSession } from '@/lib/session';
@@ -75,6 +76,8 @@ function QueryLayer({ children }: { children: ReactNode }) {
     if (signedOut) {
       queryClient.clear();
       void persister.removeClient();
+      // 动态里「看过哪些」的记录带着股票代码，一起清
+      void forgetFeedSeen();
     }
   }, [signedOut]);
 

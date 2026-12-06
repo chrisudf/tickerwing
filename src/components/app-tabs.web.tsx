@@ -4,10 +4,12 @@ import { Pressable, StyleSheet, View, type PressableProps } from 'react-native';
 import { T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing, WebTabBarHeight } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { useFeedUnread } from '@/lib/queries';
 
 /** 网页版的顶栏。网页版只用来在电脑上调试界面。 */
 export default function AppTabs() {
   const theme = useTheme();
+  const unread = useFeedUnread();
   return (
     <Tabs>
       <TabSlot style={{ height: '100%' }} />
@@ -23,7 +25,7 @@ export default function AppTabs() {
               <TabButton>自选</TabButton>
             </TabTrigger>
             <TabTrigger name="feed" href="/feed" asChild>
-              <TabButton>动态</TabButton>
+              <TabButton>{unread > 0 ? `动态 ${unread > 99 ? '99+' : unread}` : '动态'}</TabButton>
             </TabTrigger>
             <TabTrigger name="settings" href="/settings" asChild>
               <TabButton>设置</TabButton>

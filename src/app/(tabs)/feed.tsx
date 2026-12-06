@@ -1,16 +1,25 @@
 import { Link, useIsFocused } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Pressable, RefreshControl, SectionList, StyleSheet, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, View } from 'react-native';
 
 import { TabScreen, useTabScreenPadding } from '@/components/screen';
 import { TickerIcon } from '@/components/ticker-icon';
 import { Placeholder, T } from '@/components/ui';
-import { Spacing, type ThemeColor } from '@/constants/theme';
+import { Radius, Spacing, type ThemeColor } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import type { FeedItem, Tier } from '@/lib/api';
-import { groupByDate, sectionLabel, todayET } from '@/lib/feed';
+import { cacheScope, type FeedItem, type Tier } from '@/lib/api';
+import {
+  FEED_FILTERS,
+  filterFeed,
+  groupByDate,
+  sectionLabel,
+  todayET,
+  type FeedFilter,
+} from '@/lib/feed';
 import { scanLine } from '@/lib/format';
 import { useFeed } from '@/lib/queries';
+import { useSession } from '@/lib/session';
+import { leaveFeed, noteFeed, useFeedSeen } from '@/lib/unread';
 
 const TIER_COLOR: Record<Tier, ThemeColor> = {
   urgent: 'urgent',
@@ -33,10 +42,16 @@ export default function FeedScreen() {
   const padding = useTabScreenPadding();
   const { data, error, isPending, isRefetching, refetch } = useFeed();
   const today = useTodayET();
+  const [filter, setFilter] = useState<FeedFilter>('all');
+  const fresh = useFreshItems(data?.items);
 
   if (isPending) return <Placeholder loading />;
   if (!data)
     return <Placeholder message={error?.message ?? '读取失败'} onRetry={() => void refetch()} />;
+
+  const items = filterFeed(data.items, filter);
+  // 带历史的服务器回 history_days；老服务器只有最近一份扫描
+  const scope = data.history_days ? `最近 ${data.history_days} 天` : '只有最近一份扫描';
 
   return (
     <TabScreen>
@@ -45,9 +60,9 @@ export default function FeedScreen() {
         contentContainerStyle={[padding, styles.list]}
         contentInsetAdjustmentBehavior="automatic"
         stickySectionHeadersEnabled={false}
-        sections={groupByDate(data.items)}
+        sections={groupByDate(items)}
         keyExtractor={(i) => i.id}
-        renderItem={({ item }) => <FeedRow item={item} />}
+        renderItem={({ item }) => <FeedRow item={item} fresh={fresh.has(item.id)} />}
         renderSectionHeader={({ section }) => (
           <T variant="meta" color="textMuted" style={styles.sectionHeader}>
             {sectionLabel(section.title, today)}
@@ -58,11 +73,20 @@ export default function FeedScreen() {
             <T variant="display">动态</T>
             <T variant="meta" color={error ? 'warn' : 'textMuted'}>
               {scanLine(data.scan)}
-              {error ? ' · 刷新失败，显示的是上一次的数据' : ' · 只列和你名单有关的事'}
+              {error ? ' · 刷新失败，显示的是上一次的数据' : ` · ${scope} · 只列和你名单有关的事`}
             </T>
+            {data.items.length ? <FilterBar filter={filter} onChange={setFilter} /> : null}
           </View>
         }
-        ListEmptyComponent={<T color="textSecondary">这份扫描里没有要看的事。</T>}
+        ListEmptyComponent={
+          <T color="textSecondary" style={styles.empty}>
+            {filter !== 'all' && data.items.length
+              ? '这一类现在没有。'
+              : data.history_days
+                ? `最近 ${data.history_days} 天没有要看的事。`
+                : '这份扫描里没有要看的事。'}
+          </T>
+        }
         refreshControl={
           <RefreshControl
             refreshing={isRefetching}
@@ -72,6 +96,55 @@ export default function FeedScreen() {
         }
       />
     </TabScreen>
+  );
+}
+
+/**
+ * 这次进来时是新的那些条目。停在这一页时：把看到的都记成看过（tab 上的数字清掉），
+ * 但「新」的标记留到离开这一页。
+ */
+function useFreshItems(items: FeedItem[] | undefined): ReadonlySet<string> {
+  const { session } = useSession();
+  const scope = session ? cacheScope(session) : '';
+  const focused = useIsFocused();
+  const state = useFeedSeen(scope);
+  useEffect(() => {
+    if (focused && items) noteFeed(scope, items.map((i) => i.id), true);
+    // state.loaded / state.first：本机那份记录刚读出来时也要跑一次
+  }, [focused, items, scope, state.loaded, state.first]);
+  useEffect(() => {
+    if (!focused) leaveFeed(scope);
+  }, [focused, scope]);
+  return state.fresh;
+}
+
+/** 类别筛选：一排能横着滑的小按钮，单选 */
+function FilterBar({ filter, onChange }: { filter: FeedFilter; onChange: (f: FeedFilter) => void }) {
+  const theme = useTheme();
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      style={styles.filterBar}
+      contentContainerStyle={styles.filterBarContent}>
+      {FEED_FILTERS.map((f) => {
+        const on = f.key === filter;
+        return (
+          <Pressable
+            key={f.key}
+            accessibilityRole="button"
+            accessibilityLabel={`只看${f.label}`}
+            accessibilityState={{ selected: on }}
+            onPress={() => onChange(f.key)}
+            hitSlop={4}
+            style={[styles.chip, { backgroundColor: on ? theme.text : theme.backgroundElement }]}>
+            <T variant="small" style={{ color: on ? theme.background : theme.textSecondary }}>
+              {f.label}
+            </T>
+          </Pressable>
+        );
+      })}
+    </ScrollView>
   );
 }
 
@@ -91,7 +164,7 @@ function useTodayET(): string | null {
   return todayET();
 }
 
-function FeedRow({ item }: { item: FeedItem }) {
+function FeedRow({ item, fresh }: { item: FeedItem; fresh: boolean }) {
   const theme = useTheme();
   return (
     <Link href={{ pathname: '/ticker/[symbol]', params: { symbol: item.ticker } }} asChild>
@@ -102,7 +175,14 @@ function FeedRow({ item }: { item: FeedItem }) {
               <TickerIcon ticker={item.ticker} size={36} />
               <View style={styles.body}>
                 <View style={styles.rowTop}>
-                  <T variant="bodyBold">{item.ticker}</T>
+                  <View style={styles.kind}>
+                    <T variant="bodyBold">{item.ticker}</T>
+                    {fresh ? (
+                      <T variant="caption" color="accent" accessibilityLabel="新的">
+                        新
+                      </T>
+                    ) : null}
+                  </View>
                   <View style={styles.kind}>
                     <View
                       style={[
@@ -137,6 +217,11 @@ const styles = StyleSheet.create({
   list: { gap: 0 },
   header: { gap: Spacing.two },
   sectionHeader: { marginTop: Spacing.three },
+  empty: { marginTop: Spacing.three },
+  // 横着滑的一排顶到屏幕两边，不被页面的左右留白截断
+  filterBar: { marginHorizontal: -Spacing.three, flexGrow: 0 },
+  filterBarContent: { paddingHorizontal: Spacing.three, gap: Spacing.two },
+  chip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: Radius.pill },
   row: {
     flexDirection: 'row',
     alignItems: 'flex-start',

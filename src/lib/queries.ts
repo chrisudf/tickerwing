@@ -3,6 +3,7 @@
  * 不会读到上一个的缓存。
  */
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
 
 import {
   ApiError,
@@ -40,6 +41,7 @@ import {
 import { disablePush, enablePush, registeredToken, syncPush } from '@/lib/device';
 import { parseSearch, searchTerm, withTicker } from '@/lib/search';
 import { useSession } from '@/lib/session';
+import { noteFeed, unreadIds, useFeedSeen } from '@/lib/unread';
 
 function useAuthed(): Session {
   const { session } = useSession();
@@ -173,9 +175,34 @@ export function usePriceChart(ticker: string, range: ChartRange) {
   });
 }
 
+/** 动态留几天的历史（服务器最多 14 天）。老服务器不认识这个参数，照旧只回最近一份扫描 */
+export const FEED_DAYS = 14;
+
 export function useFeed() {
   const s = useAuthed();
-  return useQuery({ queryKey: keys.feed(s), queryFn: () => request<Feed>(s, '/feed') });
+  return useQuery({
+    queryKey: keys.feed(s),
+    queryFn: () => request<Feed>(s, `/feed?days=${FEED_DAYS}`),
+  });
+}
+
+/**
+ * 动态里没看过的有几条（tab 上的数字）。顺手把「第一次用，现有的全算看过」记下来。
+ * 只有 tab 栏用：它一直挂着，所以这里的 useEffect 每来一份新动态都会跑到。
+ */
+export function useFeedUnread(): number {
+  const s = useAuthed();
+  const scope = cacheScope(s);
+  const { data } = useFeed();
+  const state = useFeedSeen(scope);
+  useEffect(() => {
+    if (data && state.first) noteFeed(scope, data.items.map((i) => i.id), false);
+  }, [data, state.first, scope]);
+  if (!data || !state.loaded || state.first) return 0;
+  return unreadIds(
+    data.items.map((i) => i.id),
+    state.seenSet,
+  ).length;
 }
 
 export function useCard(ticker: string) {

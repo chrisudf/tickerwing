@@ -201,9 +201,18 @@ export type FeedItem = {
   detail: string | null;
   tier: Tier;
   url: string | null;
+  /** 这件事第一次出现的那份扫描的时间（Unix 秒）。只有带历史的服务器给 */
+  ts?: number;
 };
 
-export type Feed = { scan: ScanMeta | null; items: FeedItem[] };
+export type Feed = {
+  scan: ScanMeta | null;
+  items: FeedItem[];
+  /** 这份动态包含最近几天的扫描。老服务器没有这个字段：只有最近一份扫描 */
+  history_days?: number;
+  /** 算进来的最早一份扫描的时间（Unix 秒）；一份都没有是 null */
+  history_from?: number | null;
+};
 
 export type Valuation = {
   asof?: string | null;
