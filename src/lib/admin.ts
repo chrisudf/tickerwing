@@ -1,7 +1,7 @@
 /**
  * 管理页用到的几段文字处理，拎出来好测。时间都是服务器给的 Unix 秒。
  */
-import type { AdminInvite } from '@/lib/api';
+import { ApiError, type AdminInvite, type LoginSession } from '@/lib/api';
 
 /** 邀请码现在的状态：未用（永久 / 几号到期）/ 已用（谁）/ 已过期 */
 export function inviteState(inv: AdminInvite, nowSec: number): { label: string; open: boolean } {
@@ -66,4 +66,18 @@ export function resetMessage(code: string, name: string, minutes: number): strin
     `${minutes} 分钟内有效，只能用一次。在登录页点「忘记密码」，用户名填 ${name}，` +
     `再填这个重置码和新密码。`
   );
+}
+
+/** 「登录设备」里一台设备的说明：哪天登录的、最近什么时候用过 */
+export function sessionLine(s: LoginSession, nowSec: number): string {
+  const used = s.last_used == null ? '还没用过' : `最近使用 ${ago(s.last_used, nowSec)}`;
+  return `${shortDate(s.created)} 登录 · ${used}`;
+}
+
+/**
+ * 服务器说「这个操作要先确认一次是你本人」（管理员的写操作，403 + code=reauth_required）。
+ * 换绑 / 解绑没带密码也是这个 code，但那是 400，由各自的表单处理，不算在这里。
+ */
+export function needsReauth(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 403 && e.code === 'reauth_required';
 }

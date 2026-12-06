@@ -6,10 +6,12 @@ import {
   groupCode,
   inviteMessage,
   inviteState,
+  needsReauth,
   resetMessage,
   serverSupportsPermanent,
+  sessionLine,
 } from '@/lib/admin';
-import type { AdminInvite } from '@/lib/api';
+import { ApiError, type AdminInvite } from '@/lib/api';
 
 const NOW = 1_800_000_000;
 const inv = (over: Partial<AdminInvite> = {}): AdminInvite => ({
@@ -84,5 +86,21 @@ describe('管理页', () => {
     expect(r).toContain('ABCD-2345');
     expect(r).toContain('用户名填 mom');
     expect(r).toContain('15 分钟');
+  });
+});
+
+describe('登录设备和确认身份', () => {
+  test('一台设备的说明：哪天登录、最近什么时候用过', () => {
+    const s = { id: 'abcdefabcdef', created: NOW - 5 * 86400, last_used: NOW - 3 * 3600, current: false };
+    expect(sessionLine(s, NOW)).toMatch(/^\d\d-\d\d 登录 · 最近使用 3 小时前$/);
+    expect(sessionLine({ ...s, last_used: null }, NOW)).toMatch(/登录 · 还没用过$/);
+  });
+
+  test('只有管理操作的 403 reauth_required 才弹确认身份；别的错不弹', () => {
+    expect(needsReauth(new ApiError(403, '先确认是你本人', 'reauth_required'))).toBe(true);
+    // 换绑没带密码是 400：各自的表单自己处理
+    expect(needsReauth(new ApiError(400, '要带密码', 'reauth_required'))).toBe(false);
+    expect(needsReauth(new ApiError(403, '只有管理员能用'))).toBe(false);
+    expect(needsReauth(new Error('没网'))).toBe(false);
   });
 });

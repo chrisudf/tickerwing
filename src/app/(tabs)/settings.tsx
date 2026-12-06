@@ -18,6 +18,7 @@ import { TimeField } from '@/components/time-field';
 import { Button, Card, Divider, SectionTitle, T } from '@/components/ui';
 import { Spacing, type ColorConvention } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { sessionLine } from '@/lib/admin';
 import type { NotifyPrefs, Quiet, User } from '@/lib/api';
 import { setColorConvention, useColorConvention } from '@/lib/color-convention';
 import { confirm } from '@/lib/confirm';
@@ -33,8 +34,11 @@ import {
   useMe,
   useNotify,
   useRemoveEmail,
+  useRevokeOtherSessions,
+  useRevokeSession,
   useSaveNotifyPrefs,
   useSendEmailCode,
+  useSessions,
   useThisDeviceRegistered,
   useTogglePush,
   useUnlinkGoogle,
@@ -74,6 +78,8 @@ export default function SettingsScreen() {
           </Card>
 
           {me.data ? <LoginMethods user={me.data.user} /> : null}
+
+          <SessionsCard />
 
           {me.data?.user.is_owner ? (
             <Card>
@@ -317,6 +323,87 @@ function AccountActions({ user }: { user: User }) {
         </View>
       ) : null}
     </>
+  );
+}
+
+/**
+ * 登录设备：这个账号现在在哪些设备上登录着。服务器不知道设备型号，只有登录时间和最近使用时间，
+ * 靠这两个时间认。可以让某一台退出，或者除了这台全部退出（手机丢了、在别人的设备上登过）。
+ * 老服务器没有这个接口，整块不显示。
+ */
+function SessionsCard() {
+  const sessions = useSessions();
+  const revoke = useRevokeSession();
+  const revokeOthers = useRevokeOtherSessions();
+  const [done, setDone] = useState<string | null>(null);
+  if (!sessions.data) return null;
+  const list = sessions.data.sessions;
+  const others = list.filter((x) => !x.current).length;
+  // 「几小时前」按这份列表取回来的时刻算（每次进设置页都会重新取）
+  const nowSec = sessions.dataUpdatedAt / 1000;
+
+  return (
+    <Card>
+      <SectionTitle>登录设备</SectionTitle>
+      {list.map((x, i) => (
+        <View key={x.id}>
+          {i > 0 ? <Divider /> : null}
+          <View style={styles.methodRow}>
+            <View style={styles.switchText}>
+              <T>{x.current ? '这台设备' : '别的设备'}</T>
+              <T variant="small" color="textSecondary">
+                {sessionLine(x, nowSec)}
+              </T>
+            </View>
+            {x.current ? null : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`让 ${sessionLine(x, nowSec)} 的设备退出`}
+                hitSlop={8}
+                disabled={revoke.isPending}
+                onPress={async () => {
+                  setDone(null);
+                  const ok = await confirm({
+                    title: '让这台设备退出？',
+                    message: `${sessionLine(x, nowSec)}。退出后它要重新登录，也不再收到通知。`,
+                    confirm: '退出',
+                    destructive: true,
+                  });
+                  if (ok) revoke.mutate(x.id);
+                }}>
+                <T color="down">退出</T>
+              </Pressable>
+            )}
+          </View>
+        </View>
+      ))}
+      {revoke.error ? <T color="down">{revoke.error.message}</T> : null}
+      {revokeOthers.error ? <T color="down">{revokeOthers.error.message}</T> : null}
+      {done ? <T color="textSecondary">{done}</T> : null}
+      {others > 0 ? (
+        <Button
+          title="退出其他所有设备"
+          kind="secondary"
+          busy={revokeOthers.isPending}
+          onPress={async () => {
+            setDone(null);
+            const ok = await confirm({
+              title: '退出其他所有设备？',
+              message: `除了这台，另外 ${others} 台都要重新登录。`,
+              confirm: '全部退出',
+              destructive: true,
+            });
+            if (ok)
+              revokeOthers.mutate(undefined, {
+                onSuccess: (r) => setDone(`已让 ${r.revoked} 台设备退出登录。`),
+              });
+          }}
+        />
+      ) : null}
+      <T variant="small" color="textMuted">
+        每登录一次算一台。认不出来的、已经不用的，让它退出；怀疑密码被别人知道了，先改密码。
+      </T>
+    </Card>
   );
 }
 

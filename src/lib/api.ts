@@ -146,6 +146,8 @@ export type AdminUser = {
   /** 登记了推送的设备数 */
   devices: number;
   has_password: boolean;
+  /** 停用了：登录不了，数据留着。老服务器没有这个字段（也就没有停用和删除） */
+  disabled?: boolean;
   /** 是不是正在看的这个管理员自己 */
   me: boolean;
 };
@@ -153,6 +155,17 @@ export type AdminUser = {
 export type AdminUsers = { users: AdminUser[]; token_idle_days: number };
 
 export type ResetCode = { code: string; name: string; minutes: number };
+
+/** 一台登录着的设备（一个 token）。服务器不知道设备型号，只有时间；时间是 Unix 秒 */
+export type LoginSession = {
+  /** token 摘要的前 12 位，只用来指明退出哪一台 */
+  id: string;
+  created: number;
+  /** 最近一次用的时间，一小时最多刷新一次；刚登录还没用过是 null */
+  last_used: number | null;
+  /** 发请求的这一台 */
+  current: boolean;
+};
 
 export type Me = {
   user: User;

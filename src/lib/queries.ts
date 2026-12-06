@@ -22,6 +22,7 @@ import {
   type Financials,
   type Freq,
   type Insider,
+  type LoginSession,
   type Me,
   type Notify,
   type NotifyChanges,
@@ -35,7 +36,7 @@ import {
   type User,
   type Watchlist,
 } from '@/lib/api';
-import { disablePush, enablePush, registeredToken } from '@/lib/device';
+import { disablePush, enablePush, registeredToken, syncPush } from '@/lib/device';
 import { useSession } from '@/lib/session';
 
 function useAuthed(): Session {
@@ -60,6 +61,7 @@ const keys = {
   thisDevice: (s: Session) => [cacheScope(s), 'this-device'] as const,
   adminInvites: (s: Session) => [cacheScope(s), 'admin', 'invites'] as const,
   adminUsers: (s: Session) => [cacheScope(s), 'admin', 'users'] as const,
+  sessions: (s: Session) => [cacheScope(s), 'sessions'] as const,
   quotes: (s: Session, tickers: string) => quotesKey(cacheScope(s), tickers),
 };
 
@@ -100,7 +102,7 @@ export function quotesKey(scope: string, tickers: string) {
  * - 实时报价：离线打开时不该把几天前的报价当成实时的
  * - 管理页（别人的用户名、登录情况）和 /me（邮箱）：离线用不上，没必要明文留在手机上
  */
-const NO_PERSIST: ReadonlySet<unknown> = new Set([QUOTES_KEY, 'admin', 'me']);
+const NO_PERSIST: ReadonlySet<unknown> = new Set([QUOTES_KEY, 'admin', 'me', 'sessions']);
 
 export function shouldPersistQuery(queryKey: readonly unknown[], status: string): boolean {
   return status === 'success' && !NO_PERSIST.has(queryKey[1]);
@@ -544,6 +546,94 @@ export function useSignOutUser() {
     mutationFn: (uid: number) =>
       request<{ ok: boolean; revoked: number }>(s, `/admin/users/${uid}/sign-out`, { method: 'POST' }),
     onSettled: () => qc.invalidateQueries({ queryKey: keys.adminUsers(s) }),
+  });
+}
+
+/** 停用 / 恢复一个用户。停用后他登录不了，名单和设置留着 */
+export function useDisableUser() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ uid, disabled }: { uid: number; disabled: boolean }) =>
+      request<{ ok: boolean; disabled: boolean; revoked: number }>(s, `/admin/users/${uid}/disable`, {
+        method: 'POST',
+        body: { disabled },
+      }),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.adminUsers(s) }),
+  });
+}
+
+/** 删掉一个用户：和他自己在 app 里删号删的是同一批东西，找不回来 */
+export function useDeleteUser() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (uid: number) =>
+      request<{ ok: boolean; name: string }>(s, `/admin/users/${uid}/delete`, { method: 'POST' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.adminUsers(s) }),
+  });
+}
+
+/**
+ * 再确认一次是本人：对了以后当前这个登录在 minutes 分钟内算「刚确认过」，管理员的写操作要它。
+ */
+export function useReauth() {
+  const s = useAuthed();
+  return useMutation({
+    mutationFn: (proof: Proof) =>
+      request<{ ok: boolean; minutes: number }>(s, '/me/reauth', { method: 'POST', body: proof }),
+  });
+}
+
+// --------------------------------------------------------------------------
+// 登录设备：自己在哪些设备上登录着，让某一台或别的全部退出
+// --------------------------------------------------------------------------
+
+/** 老服务器没有这个接口（404）：data 一直是 undefined，页面上整块不显示 */
+export function useSessions() {
+  const s = useAuthed();
+  return useQuery({
+    queryKey: keys.sessions(s),
+    queryFn: () => request<{ sessions: LoginSession[] }>(s, '/me/sessions'),
+    staleTime: 0,
+  });
+}
+
+/** 让某一台退出（不是当前这台；当前这台用「退出登录」） */
+export function useRevokeSession() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      request<{ ok: boolean }>(s, `/me/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: keys.sessions(s) });
+      void qc.invalidateQueries({ queryKey: keys.notify(s) });
+    },
+  });
+}
+
+/**
+ * 除了这一台全部退出。服务器回 reregister = true 时，本机的推送登记可能也被一起摘了
+ * （升级前登记的分不清是哪台的）：悄悄重新登记一次。
+ */
+export function useRevokeOtherSessions() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const r = await request<{ ok: boolean; revoked: number; reregister?: boolean }>(
+        s,
+        '/me/sessions/revoke-others',
+        { method: 'POST' },
+      );
+      if (r.reregister) await syncPush(s);
+      return r;
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: keys.sessions(s) });
+      void qc.invalidateQueries({ queryKey: keys.notify(s) });
+    },
   });
 }
 
