@@ -1,0 +1,102 @@
+/**
+ * 安卓：给键盘让位。
+ *
+ * 安卓 15 起 app 一律「铺满全屏」（edge-to-edge），弹出键盘时系统不再把窗口缩短，
+ * 键盘直接盖在页面上：登录页的密码框、设置页的输入框都会被挡住。Expo Go 的窗口还会
+ * 被缩短，所以只在自己打的包里看得到这个问题。
+ *
+ * 做法：键盘弹出时量一下这一层在窗口里的位置，被键盘盖住多少，底部就垫多少，
+ * 里面的滚动区跟着变矮；再把正在输入的框滚到键盘上面。键盘收起就撤掉。
+ * 用量出来的位置算，不靠 keyboardVerticalOffset：外面有导航栏、tab 栏时都对。
+ *
+ * iOS 和网页版原样渲染、不多包一层：iOS 的 tab 页靠「页面里第一个滚动视图」自动让出
+ * 刘海和 tab 栏（见 screen.tsx），多包一层可能让它找不到。iOS 上让滚动区自己处理键盘：
+ * 给 ScrollView 加 automaticallyAdjustKeyboardInsets。
+ */
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+  Keyboard,
+  Platform,
+  StyleSheet,
+  TextInput,
+  View,
+  type HostInstance,
+  type KeyboardEvent,
+  type ScrollViewInstance,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
+
+/** 输入框下沿和键盘之间至少留这么多 */
+const GAP = 16;
+
+/** 被键盘盖住的高度：这一层的下沿减去键盘的上沿（坐标都按整个窗口算） */
+export function keyboardOverlap(view: { y: number; height: number }, keyboardTop: number): number {
+  return Math.max(0, Math.round(view.y + view.height - keyboardTop));
+}
+
+/**
+ * 正在输入的框要往上多滚多少才露出来（不用滚就是 0）。
+ * input 是输入框在窗口里的位置；visibleBottom 是垫高以后这一层可见部分的下沿。
+ */
+export function scrollNeeded(input: { y: number; height: number }, visibleBottom: number): number {
+  return Math.max(0, Math.ceil(input.y + input.height + GAP - visibleBottom));
+}
+
+/** 把正在输入的框滚进可见区。滚动区要紧贴在这一层的顶上（top = 这一层在窗口里的 y）。 */
+function revealFocused(scroll: ScrollViewInstance, top: number, visibleBottom: number) {
+  const input = TextInput.State.currentlyFocusedInput();
+  const content = scroll.getInnerViewRef();
+  if (!input || !content) return;
+  content.measureInWindow((_cx, contentY) => {
+    input.measureInWindow((_ix, inputY, _iw, inputH) => {
+      const delta = scrollNeeded({ y: inputY, height: inputH }, visibleBottom);
+      // 现在滚到的位置 = 滚动区顶 - 内容顶
+      if (delta > 0) scroll.scrollTo({ y: top - contentY + delta, animated: true });
+    });
+  });
+}
+
+export function KeyboardAvoid({
+  children,
+  style,
+  scrollRef,
+}: {
+  children: ReactNode;
+  style?: StyleProp<ViewStyle>;
+  /** 里面的滚动区（要铺满这一层）：给了就会把正在输入的框滚到键盘上面 */
+  scrollRef?: RefObject<ScrollViewInstance | null>;
+}) {
+  const ref = useRef<HostInstance>(null);
+  const [inset, setInset] = useState(0);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const onShow = (e: KeyboardEvent) => {
+      const keyboardTop = e.endCoordinates.screenY;
+      ref.current?.measureInWindow((_x, y, _w, height) => {
+        const overlap = keyboardOverlap({ y, height }, keyboardTop);
+        setInset(overlap);
+        const scroll = scrollRef?.current;
+        // 等垫高生效（下一帧）再量输入框
+        if (scroll && overlap > 0)
+          requestAnimationFrame(() => revealFocused(scroll, y, y + height - overlap));
+      });
+    };
+    // 安卓只有 did；换了键盘（数字键盘、中文输入法）高度变了会再发一次 didShow
+    const subs = [
+      Keyboard.addListener('keyboardDidShow', onShow),
+      Keyboard.addListener('keyboardDidHide', () => setInset(0)),
+    ];
+    return () => subs.forEach((s) => s.remove());
+  }, [scrollRef]);
+
+  if (Platform.OS !== 'android') return children;
+  return (
+    <View ref={ref} style={[styles.flex, style, { paddingBottom: inset }]}>
+      {children}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({ flex: { flex: 1 } });
