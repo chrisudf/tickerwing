@@ -1,8 +1,9 @@
 // 安卓登记推送：两个渠道、Firebase 设备号只读一次并原样交给 Expo、读不到时照旧只报 Expo token。
+import { beforeAll, beforeEach, expect, jest, test } from '@jest/globals';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
-import { ALERT_CHANNEL, getPushToken } from '../src/lib/push';
+import { ALERT_CHANNEL, getPushToken } from '@/lib/push';
 
 jest.mock('expo-constants', () => ({
   __esModule: true,
@@ -10,7 +11,8 @@ jest.mock('expo-constants', () => ({
   ExecutionEnvironment: { StoreClient: 'storeClient' },
 }));
 
-const N = Notifications as unknown as Record<string, jest.Mock>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const N = Notifications as unknown as Record<string, jest.Mock<(...a: any[]) => any>>;
 const DEVICE = { type: 'android', data: 'fcm-device-token' };
 
 beforeAll(() => {
