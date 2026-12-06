@@ -4,10 +4,12 @@ import { memo, useEffect, useRef } from 'react';
 import { Platform, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import Animated, {
   interpolateColor,
+  useAnimatedReaction,
   useAnimatedRef,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated';
 import Sortable, { useItemContext } from 'react-native-sortables';
 
@@ -50,6 +52,8 @@ export default function WatchlistScreen() {
   const failed = !!quotes.error && !stream.connected;
   const shown = usableQuotes(quotes.data, quotes.dataUpdatedAt, failed);
   const [view, setView] = useWatchlistView();
+  // 每开始滚一次加一。各行靠它收掉「按下」的灰底，原因见 WatchRow
+  const scrolls = useSharedValue(0);
 
   if (isPending) return <Placeholder loading />;
   if (!data)
@@ -67,6 +71,7 @@ export default function WatchlistScreen() {
         style={{ backgroundColor: theme.background }}
         contentContainerStyle={padding}
         contentInsetAdjustmentBehavior="automatic"
+        onScrollBeginDrag={() => scrolls.set(scrolls.get() + 1)}
         refreshControl={
           <RefreshControl
             refreshing={isRefetching}
@@ -98,7 +103,7 @@ export default function WatchlistScreen() {
               columns={1}
               data={rows}
               keyExtractor={(r) => r.ticker}
-              renderItem={({ item }) => <WatchRow row={item} canDrag={canDrag} />}
+              renderItem={({ item }) => <WatchRow row={item} canDrag={canDrag} scrolls={scrolls} />}
               scrollableRef={scrollRef}
               sortEnabled={canDrag}
               overDrag="vertical"
@@ -260,11 +265,21 @@ function RegimeStrip({ regime }: { regime: Regime }) {
  * 所以这里不用 Pressable / Link：它们和拖动手势抢，拖完松手会被当成一次点击）。
  * 包了 memo：这一行画出来的东西没变就不重画（比较见 lib/live.ts 的 sameLiveRow）。
  */
-const WatchRow = memo(function WatchRow({ row, canDrag }: { row: LiveRow; canDrag: boolean }) {
+type RowProps = { row: LiveRow; canDrag: boolean; scrolls: SharedValue<number> };
+
+const WatchRow = memo(function WatchRow({ row, canDrag, scrolls }: RowProps) {
   const theme = useTheme();
   const router = useRouter();
   const { activationAnimationProgress } = useItemContext();
   const pressed = useSharedValue(0);
+  // 手指按在一行上开始滚动时，系统把这次触摸取消掉，onTouchesUp 不会来，
+  // 灰底就一直留着。所以列表一开始滚，就把灰底收掉
+  useAnimatedReaction(
+    () => scrolls.value,
+    (now, before) => {
+      if (before !== null && now !== before) pressed.set(withTiming(0, { duration: 160 }));
+    },
+  );
   const name = prettyName(row.name);
 
   const open = () =>
@@ -391,8 +406,8 @@ const WatchRow = memo(function WatchRow({ row, canDrag }: { row: LiveRow; canDra
 }, sameRowProps);
 
 /** 行没变就不重画：每秒来一次报价，通常只有几只票的价在动 */
-function sameRowProps(a: { row: LiveRow; canDrag: boolean }, b: { row: LiveRow; canDrag: boolean }) {
-  return a.canDrag === b.canDrag && sameLiveRow(a.row, b.row);
+function sameRowProps(a: RowProps, b: RowProps) {
+  return a.canDrag === b.canDrag && a.scrolls === b.scrolls && sameLiveRow(a.row, b.row);
 }
 
 /** 现价：比上一次高闪一下涨的颜色、低闪一下跌的颜色。 */
