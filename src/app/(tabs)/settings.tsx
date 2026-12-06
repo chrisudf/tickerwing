@@ -27,6 +27,7 @@ import { GoogleCancelled, googleAvailable, googleIdToken } from '@/lib/google';
 import { pushAvailability } from '@/lib/push';
 import {
   type Proof,
+  useAlerts,
   useAuthConfig,
   useChangePassword,
   useDeleteAccount,
@@ -731,6 +732,12 @@ const CATEGORIES: { key: keyof NotifyPrefs; label: string; hint: string }[] = [
   { key: 'filing', label: '申报', hint: '近 7 天 8-K 里要紧的' },
   { key: 'insider', label: '内部人买入', hint: '买入的笔数或人数有变化' },
   { key: 'calendar', label: '财报和除息', hint: '提前两天提醒' },
+  // 老服务器的设置里没有这一项，那时不显示（见下面的 filter）
+  {
+    key: 'zone_live',
+    label: '盘中进出价值区',
+    hint: '按实时价：进入价值区、跌破下沿时马上提醒，不等扫描',
+  },
 ];
 
 function NotifyCard() {
@@ -739,6 +746,7 @@ function NotifyCard() {
   const registered = useThisDeviceRegistered();
   const savePrefs = useSaveNotifyPrefs();
   const toggle = useTogglePush();
+  const alerts = useAlerts();
   const available = pushAvailability();
   const on = registered.data === true;
   // 下面的开关对账号的所有设备生效：这台收不到、又没有别的设备登记过，或者服务器没开推送，
@@ -782,12 +790,15 @@ function NotifyCard() {
               notify.data ? `（已登记 ${notify.data.devices} 台）` : ''
             }。`}
       </T>
-      {CATEGORIES.map((c) => (
+      {CATEGORIES.filter((c) => c.key !== 'zone_live' || notify.data?.prefs.zone_live !== undefined).map((c) => (
         <View key={c.key} style={styles.switchRow}>
           <View style={styles.switchText}>
             <T>{c.label}</T>
             <T variant="small" color="textMuted">
               {c.hint}
+              {c.key === 'zone_live' && notify.data?.alerts_enabled === false
+                ? '。服务器还没开盘中提醒，开了也不会推'
+                : ''}
             </T>
           </View>
           <Switch
@@ -799,6 +810,12 @@ function NotifyCard() {
           />
         </View>
       ))}
+
+      {alerts.data?.alerts.length ? (
+        <T variant="small" color="textMuted">
+          {`另外设了 ${alerts.data.alerts.length} 个价格提醒（${[...new Set(alerts.data.alerts.map((a) => a.ticker))].join('、')}），在各自的个股页里改。价格提醒不受上面几个开关影响。`}
+        </T>
+      ) : null}
 
       <Divider />
       <QuietHours

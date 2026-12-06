@@ -173,7 +173,34 @@ export type Me = {
   default_zones: boolean;
 };
 
-export type NotifyPrefs = { state: boolean; filing: boolean; insider: boolean; calendar: boolean };
+export type NotifyPrefs = {
+  state: boolean;
+  filing: boolean;
+  insider: boolean;
+  calendar: boolean;
+  /** 盘中按实时价进入 / 跌破价值区就提醒（不等扫描）。老服务器没有这一项 */
+  zone_live?: boolean;
+};
+
+/** 价格提醒：涨到（above）或跌到（below）某个价时推一条。触发一次就停，可以重新开启 */
+export type PriceAlert = {
+  id: number | string;
+  ticker: string;
+  kind: 'above' | 'below';
+  price: number;
+  /** Unix 秒 */
+  created: number;
+  /** 触发的时间；还等着是 null */
+  triggered_at: number | null;
+};
+
+export type Alerts = {
+  alerts: PriceAlert[];
+  /** 一个账号最多设几个 */
+  max: number;
+  /** 服务器有没有开价格提醒 */
+  server_enabled: boolean;
+};
 
 /** 静音时段：start / end 是 tz 那个时区的 HH:MM，start 晚于 end 就是跨午夜 */
 export type Quiet = { start: string; end: string; tz: string };
@@ -181,6 +208,8 @@ export type Quiet = { start: string; end: string; tz: string };
 export type Notify = {
   /** 服务器有没有开推送轮询（MOBILE_PUSH） */
   server_enabled: boolean;
+  /** 服务器有没有开盘中提醒（价格提醒、盘中进出价值区）。老服务器没有这个字段 */
+  alerts_enabled?: boolean;
   /** 这个账号登记了几台设备 */
   devices: number;
   prefs: NotifyPrefs;

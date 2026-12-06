@@ -18,6 +18,7 @@ import { Button, Card, Divider, Placeholder, SectionTitle, StateBadge, T } from 
 import { ZoneBar } from '@/components/zone-bar';
 import { MaxContentWidth, Spacing, type ThemeColor } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { alertDistance, alertKind, alertLabel, alertStatus, sortAlerts } from '@/lib/alerts';
 import type { Card as CardData, FilingEvent, Tier } from '@/lib/api';
 import { confirm } from '@/lib/confirm';
 import {
@@ -36,7 +37,16 @@ import {
   zoneRange,
 } from '@/lib/format';
 import { usableQuotes, withQuote, type LiveRow } from '@/lib/live';
-import { useCard, useOffering, useQuotes, useSaveZone, useToggleWatchlist } from '@/lib/queries';
+import {
+  useAlertActions,
+  useAlerts,
+  useCard,
+  useNotify,
+  useOffering,
+  useQuotes,
+  useSaveZone,
+  useToggleWatchlist,
+} from '@/lib/queries';
 import { RISK_HELP, riskView } from '@/lib/risk';
 import { stateView } from '@/lib/state';
 import { useQuoteStream } from '@/lib/stream';
@@ -123,6 +133,7 @@ export default function TickerScreen() {
             <WatchlistToggle card={data} />
             <PriceChartCard ticker={ticker} zone={data.row.zone} />
             <ZoneCard card={data} row={row ?? data.row} />
+            <AlertsCard ticker={ticker} close={(row ?? data.row).close} />
             <TechCard card={data} />
             <RiskCard card={data} />
             <ValuationCard card={data} />
@@ -273,6 +284,157 @@ function Quote({ card, row }: { card: CardData; row: LiveRow | CardData['row'] }
         </T>
       ) : null}
     </View>
+  );
+}
+
+/**
+ * 价格提醒：这只票涨到 / 跌到某个价时推一条通知。只填一个价，方向按它在现价上面还是下面定。
+ * 触发一次就停，想再用点「重新开启」。服务器没有这个功能（老版本）时整块不显示。
+ */
+function AlertsCard({ ticker, close }: { ticker: string; close: number | null }) {
+  const theme = useTheme();
+  const alerts = useAlerts();
+  const notify = useNotify();
+  const { add, remove, rearm } = useAlertActions();
+  const [adding, setAdding] = useState(false);
+  const [text, setText] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  if (!alerts.data) return null;
+
+  const mine = sortAlerts(alerts.data.alerts.filter((a) => a.ticker === ticker));
+  const full = alerts.data.alerts.length >= alerts.data.max;
+  const target = parseDecimal(text);
+  const kind = alertKind(target, close);
+
+  const submit = () => {
+    if (!(target > 0)) return setFormError('填一个正数');
+    if (!kind)
+      return setFormError(close == null ? '现在没有这只票的价，没法判断是涨到还是跌到' : '和现价一样，换一个价');
+    setFormError(null);
+    add.mutate(
+      { ticker, kind, price: target },
+      {
+        onSuccess: () => {
+          setText('');
+          setAdding(false);
+        },
+      },
+    );
+  };
+  const error = formError ?? add.error?.message ?? remove.error?.message ?? rearm.error?.message;
+
+  return (
+    <Card>
+      <SectionTitle
+        right={
+          adding || full ? null : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="加一个价格提醒"
+              onPress={() => {
+                setFormError(null);
+                add.reset();
+                setAdding(true);
+              }}
+              hitSlop={8}>
+              <T variant="small" color="accent">
+                加一个
+              </T>
+            </Pressable>
+          )
+        }>
+        价格提醒
+      </SectionTitle>
+
+      {mine.length === 0 && !adding ? (
+        <T color="textSecondary">还没设。到了你关心的价（比如价值区上沿）推一条通知，不用等每天两次的扫描。</T>
+      ) : null}
+      {mine.map((a, i) => (
+        <View key={String(a.id)}>
+          {i > 0 ? <Divider /> : null}
+          <View style={styles.alertRow}>
+            <View style={styles.flex}>
+              <T color={a.triggered_at == null ? 'text' : 'textMuted'}>{alertLabel(a)}</T>
+              <T variant="small" color="textMuted">
+                {[alertStatus(a), a.triggered_at == null ? alertDistance(a, close) : null]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </T>
+            </View>
+            {a.triggered_at != null ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`重新开启 ${alertLabel(a)}`}
+                disabled={rearm.isPending}
+                onPress={() => rearm.mutate(a.id)}
+                hitSlop={8}>
+                <T variant="small" color="accent">
+                  重新开启
+                </T>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`删除 ${alertLabel(a)}`}
+              disabled={remove.isPending}
+              onPress={() => remove.mutate(a.id)}
+              hitSlop={8}>
+              <T variant="small" color="textSecondary">
+                删除
+              </T>
+            </Pressable>
+          </View>
+        </View>
+      ))}
+
+      {adding ? (
+        <View style={styles.form}>
+          <View style={styles.formRow}>
+            <KeyboardTextInput
+              style={[
+                styles.input,
+                { color: theme.text, backgroundColor: theme.background, borderColor: theme.border },
+              ]}
+              value={text}
+              onChangeText={setText}
+              placeholder={close != null ? `现价 ${price(close)}` : '目标价'}
+              placeholderTextColor={theme.textMuted}
+              keyboardType="decimal-pad"
+              onSubmitEditing={submit}
+              accessibilityLabel="提醒的价"
+            />
+          </View>
+          {kind ? (
+            <T variant="small" color="textMuted">
+              {`${alertLabel({ kind, price: target })} 时提醒一次（${alertDistance({ price: target }, close)}）。`}
+            </T>
+          ) : null}
+          <View style={styles.formRow}>
+            <View style={styles.flex}>
+              <Button title="添加" onPress={submit} busy={add.isPending} />
+            </View>
+            <View style={styles.flex}>
+              <Button title="取消" kind="secondary" onPress={() => setAdding(false)} />
+            </View>
+          </View>
+        </View>
+      ) : null}
+      {error ? <T color="down">{error}</T> : null}
+      {full && !adding ? (
+        <T variant="small" color="textMuted">
+          {`最多设 ${alerts.data.max} 个，已经满了：删掉几个再加。`}
+        </T>
+      ) : null}
+      {!alerts.data.server_enabled ? (
+        <T variant="small" color="warn">
+          服务器还没开价格提醒，现在设了也不会触发。
+        </T>
+      ) : notify.data && notify.data.devices === 0 && mine.length > 0 ? (
+        <T variant="small" color="warn">
+          这个账号还没有设备开通知，触发了也收不到：到「设置 → 通知」里开启。
+        </T>
+      ) : null}
+    </Card>
   );
 }
 
@@ -781,6 +943,7 @@ const styles = StyleSheet.create({
   formRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   flex: { flex: 1 },
   watchToggle: { gap: Spacing.two },
+  alertRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
   watchRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
   input: {
     flex: 1,

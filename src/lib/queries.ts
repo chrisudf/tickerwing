@@ -14,6 +14,7 @@ import {
   type AdminInvite,
   type AdminInvites,
   type AdminUsers,
+  type Alerts,
   type ResetCode,
   SLOW_TIMEOUT_MS,
   type Card,
@@ -66,6 +67,7 @@ const keys = {
   adminInvites: (s: Session) => [cacheScope(s), 'admin', 'invites'] as const,
   adminUsers: (s: Session) => [cacheScope(s), 'admin', 'users'] as const,
   sessions: (s: Session) => [cacheScope(s), 'sessions'] as const,
+  alerts: (s: Session) => [cacheScope(s), 'alerts'] as const,
   companySearch: (s: Session, q: string) => [cacheScope(s), 'company-search', q] as const,
   quotes: (s: Session, tickers: string) => quotesKey(cacheScope(s), tickers),
 };
@@ -284,6 +286,48 @@ export function useSaveZone(ticker: string) {
 export function useNotify() {
   const s = useAuthed();
   return useQuery({ queryKey: keys.notify(s), queryFn: () => request<Notify>(s, '/me/notify') });
+}
+
+/**
+ * 我设的价格提醒（所有票的）。老服务器没有这个接口（404）：data 一直是 undefined，
+ * 页面上不显示价格提醒那一块。
+ */
+export function useAlerts() {
+  const s = useAuthed();
+  return useQuery({
+    queryKey: keys.alerts(s),
+    queryFn: () => request<Alerts>(s, '/me/alerts'),
+    staleTime: 30_000,
+  });
+}
+
+/** 加一个 / 删一个 / 把触发过的重新开启。服务器每次都回改完以后的整份列表 */
+export function useAlertActions() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  const options = {
+    onSuccess: (data: Alerts) => {
+      if (Array.isArray(data?.alerts)) qc.setQueryData(keys.alerts(s), data);
+    },
+    // 失败了（比如那条已经在别的设备上删掉）也重新取一遍，别留着过时的列表
+    onError: () => qc.invalidateQueries({ queryKey: keys.alerts(s) }),
+  };
+  const add = useMutation({
+    mutationFn: (body: { ticker: string; kind: 'above' | 'below'; price: number }) =>
+      request<Alerts>(s, '/me/alerts', { method: 'POST', body }),
+    ...options,
+  });
+  const remove = useMutation({
+    mutationFn: (id: number | string) =>
+      request<Alerts>(s, `/me/alerts/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
+    ...options,
+  });
+  const rearm = useMutation({
+    mutationFn: (id: number | string) =>
+      request<Alerts>(s, `/me/alerts/${encodeURIComponent(String(id))}/rearm`, { method: 'POST' }),
+    ...options,
+  });
+  return { add, remove, rearm };
 }
 
 /** 这台设备有没有登记过推送（看本机记录）。 */
