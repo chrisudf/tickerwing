@@ -17,6 +17,7 @@ import { TickerIcon } from '@/components/ticker-icon';
 import { Button, Card, Divider, Placeholder, SectionTitle, StateBadge, T } from '@/components/ui';
 import { ZoneBar } from '@/components/zone-bar';
 import { MaxContentWidth, Spacing, type ThemeColor } from '@/constants/theme';
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { useTheme } from '@/hooks/use-theme';
 import { alertDistance, alertKind, alertLabel, alertStatus, sortAlerts } from '@/lib/alerts';
 import type { Card as CardData, FilingEvent, Tier } from '@/lib/api';
@@ -78,7 +79,8 @@ export default function TickerScreen() {
   const ticker = (symbol ?? '').toUpperCase();
   const theme = useTheme();
   const router = useRouter();
-  const { data, error, isPending, isRefetching, refetch } = useCard(ticker);
+  const { data, error, isPending, refetch } = useCard(ticker);
+  const pull = usePullRefresh(refetch);
 
   const row = useLiveRow(data, ticker);
   const [showTitle, setShowTitle] = useState(false);
@@ -127,7 +129,7 @@ export default function TickerScreen() {
               if (past !== showTitle) setShowTitle(past);
             }}
             refreshControl={
-              <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={theme.textSecondary} />
+              <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={theme.textSecondary} />
             }>
             <Quote card={data} row={row ?? data.row} />
             <WatchlistToggle card={data} />

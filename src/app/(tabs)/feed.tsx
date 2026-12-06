@@ -6,6 +6,7 @@ import { TabScreen, useTabScreenPadding } from '@/components/screen';
 import { TickerIcon } from '@/components/ticker-icon';
 import { Placeholder, T } from '@/components/ui';
 import { Radius, Spacing, type ThemeColor } from '@/constants/theme';
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { useTheme } from '@/hooks/use-theme';
 import { cacheScope, type FeedItem, type Tier } from '@/lib/api';
 import {
@@ -40,7 +41,8 @@ const KIND_LABEL: Record<FeedItem['kind'], string> = {
 export default function FeedScreen() {
   const theme = useTheme();
   const padding = useTabScreenPadding();
-  const { data, error, isPending, isRefetching, refetch } = useFeed();
+  const { data, error, isPending, refetch } = useFeed();
+  const pull = usePullRefresh(refetch);
   const today = useTodayET();
   const [filter, setFilter] = useState<FeedFilter>('all');
   const fresh = useFreshItems(data?.items);
@@ -89,8 +91,8 @@ export default function FeedScreen() {
         }
         refreshControl={
           <RefreshControl
-            refreshing={isRefetching}
-            onRefresh={() => void refetch()}
+            refreshing={pull.refreshing}
+            onRefresh={pull.onRefresh}
             tintColor={theme.textSecondary}
           />
         }

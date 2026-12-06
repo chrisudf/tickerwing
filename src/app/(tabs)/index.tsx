@@ -19,6 +19,7 @@ import { TickerIcon } from '@/components/ticker-icon';
 import { Card, Placeholder, StateBadge, T } from '@/components/ui';
 import { ZoneBar } from '@/components/zone-bar';
 import { Radius, Spacing } from '@/constants/theme';
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { useTheme } from '@/hooks/use-theme';
 import type { Quote, Regime, ScanMeta } from '@/lib/api';
 import {
@@ -43,7 +44,8 @@ export default function WatchlistScreen() {
   const theme = useTheme();
   const padding = useTabScreenPadding();
   const scrollRef = useAnimatedRef<Animated.ScrollView>();
-  const { data, error, isPending, isRefetching, refetch } = useWatchlist();
+  const { data, error, isPending, refetch } = useWatchlist();
+  const pull = usePullRefresh(refetch);
   const reorder = useReorderWatchlist();
   const focused = useIsFocused();
   const tickers = data?.rows.map((r) => r.ticker) ?? [];
@@ -74,8 +76,8 @@ export default function WatchlistScreen() {
         onScrollBeginDrag={() => scrolls.set(scrolls.get() + 1)}
         refreshControl={
           <RefreshControl
-            refreshing={isRefetching}
-            onRefresh={() => void refetch()}
+            refreshing={pull.refreshing}
+            onRefresh={pull.onRefresh}
             tintColor={theme.textSecondary}
           />
         }>

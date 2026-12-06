@@ -15,6 +15,7 @@ import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { PasswordInput } from '@/components/password-input';
 import { Button, Card, Divider, Placeholder, SectionTitle, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { useTheme } from '@/hooks/use-theme';
 import {
   adminError,
@@ -62,7 +63,7 @@ export default function AdminScreen() {
   const me = useMe();
   const invites = useAdminInvites();
   const users = useAdminUsers();
-  const refreshing = invites.isRefetching || users.isRefetching;
+  const pull = usePullRefresh(invites.refetch, users.refetch);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const qc = useQueryClient();
   const [reauth, setReauth] = useState<'needed' | 'done' | null>(null);
@@ -94,13 +95,7 @@ export default function AdminScreen() {
         keyboardShouldPersistTaps="handled"
         contentInsetAdjustmentBehavior="automatic"
         refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              void invites.refetch();
-              void users.refetch();
-            }}
-          />
+          <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} />
         }>
         {reauth === 'needed' ? (
           <ReauthCard user={me.data.user} onDone={() => setReauth('done')} />
