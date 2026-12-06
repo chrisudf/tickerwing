@@ -64,9 +64,10 @@ export function shortDate(iso: string | null | undefined): string {
   return iso && iso.length >= 10 ? iso.slice(5, 10) : DASH;
 }
 
+/** 涨跌的颜色。rise / fall 跟着设置里的「涨跌颜色」走（绿涨红跌或红涨绿跌） */
 export function changeColor(v: number | null | undefined): ThemeColor {
   if (v == null || v === 0) return 'textSecondary';
-  return v > 0 ? 'up' : 'down';
+  return v > 0 ? 'rise' : 'fall';
 }
 
 export function stateColor(state: StateCode | null): ThemeColor {

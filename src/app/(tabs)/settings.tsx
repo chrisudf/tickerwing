@@ -16,9 +16,10 @@ import { PasswordInput } from '@/components/password-input';
 import { TabScreen, useTabScreenPadding } from '@/components/screen';
 import { TimeField } from '@/components/time-field';
 import { Button, Card, Divider, SectionTitle, T } from '@/components/ui';
-import { Spacing } from '@/constants/theme';
+import { Spacing, type ColorConvention } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { NotifyPrefs, Quiet, User } from '@/lib/api';
+import { setColorConvention, useColorConvention } from '@/lib/color-convention';
 import { confirm } from '@/lib/confirm';
 import { scanLine } from '@/lib/format';
 import { GoogleCancelled, googleAvailable, googleIdToken } from '@/lib/google';
@@ -113,6 +114,8 @@ export default function SettingsScreen() {
           </Card>
 
           <NotifyCard />
+
+          <DisplayCard />
 
           <Card>
             <SectionTitle>关于</SectionTitle>
@@ -669,6 +672,55 @@ function QuietHours({
   );
 }
 
+const CONVENTIONS: { key: ColorConvention; label: string }[] = [
+  { key: 'green-up', label: '绿涨红跌' },
+  { key: 'red-up', label: '红涨绿跌' },
+];
+
+/** 显示偏好。只存在这台手机上。 */
+function DisplayCard() {
+  const theme = useTheme();
+  const convention = useColorConvention();
+  return (
+    <Card>
+      <SectionTitle>显示</SectionTitle>
+      <View style={styles.displayRow}>
+        <T>涨跌颜色</T>
+        <View style={[styles.segment, { backgroundColor: theme.backgroundElement }]}>
+          {CONVENTIONS.map((c) => {
+            const on = c.key === convention;
+            return (
+              <Pressable
+                key={c.key}
+                accessibilityRole="button"
+                accessibilityState={{ selected: on }}
+                accessibilityLabel={`涨跌颜色：${c.label}`}
+                onPress={() => setColorConvention(c.key)}
+                hitSlop={4}
+                style={[styles.segmentItem, on && { backgroundColor: theme.background }]}>
+                <T variant="small" color={on ? 'text' : 'textMuted'}>
+                  {c.label}
+                </T>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+      <T variant="small" color="textMuted">
+        现在是{' '}
+        <T variant="small" color="rise">
+          +1.23%
+        </T>
+        {' / '}
+        <T variant="small" color="fall">
+          −1.23%
+        </T>
+        。只改涨跌幅的颜色；状态标签、报错和危险按钮的红色不变。只存在这台手机上。
+      </T>
+    </Card>
+  );
+}
+
 function Line({ label, value }: { label: string; value: string }) {
   return (
     <View style={styles.line}>
@@ -709,4 +761,7 @@ const styles = StyleSheet.create({
   brandLogo: { width: 44, height: 44 },
   timeSave: { flex: 1, alignItems: 'flex-end' },
   signOut: { marginTop: Spacing.two },
+  displayRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.three },
+  segment: { flexDirection: 'row', borderRadius: 999, padding: 2 },
+  segmentItem: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
 });

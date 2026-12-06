@@ -386,7 +386,7 @@ function sameRowProps(a: { row: LiveRow; canDrag: boolean }, b: { row: LiveRow; 
   return a.canDrag === b.canDrag && sameLiveRow(a.row, b.row);
 }
 
-/** 现价：比上一次高闪一下绿、低闪一下红。 */
+/** 现价：比上一次高闪一下涨的颜色、低闪一下跌的颜色。 */
 function FlashPrice({ value }: { value: number | null }) {
   const theme = useTheme();
   const prev = useRef(value);
@@ -406,7 +406,7 @@ function FlashPrice({ value }: { value: number | null }) {
     backgroundColor: interpolateColor(
       flash.value,
       [0, 1],
-      [`${theme.background}00`, dir.value > 0 ? `${theme.up}38` : `${theme.down}38`],
+      [`${theme.background}00`, dir.value > 0 ? `${theme.rise}38` : `${theme.fall}38`],
     ),
   }));
 

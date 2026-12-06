@@ -41,8 +41,30 @@ export const Colors = {
   },
 } as const;
 
-export type ThemeColors = { [K in keyof typeof Colors.light]: string };
+/**
+ * 涨跌用哪种颜色。up / down 是「好 / 坏」的意思（确认、报错、危险按钮），不跟着变；
+ * 价格涨跌用 rise / fall，默认绿涨红跌，设置里可以换成红涨绿跌。
+ */
+export type ColorConvention = 'green-up' | 'red-up';
+
+export type ThemeColors = { [K in keyof typeof Colors.light | 'rise' | 'fall']: string };
 export type ThemeColor = keyof ThemeColors;
+
+function build(scheme: 'light' | 'dark', convention: ColorConvention): ThemeColors {
+  const c = Colors[scheme];
+  const redUp = convention === 'red-up';
+  return { ...c, rise: redUp ? c.down : c.up, fall: redUp ? c.up : c.down };
+}
+
+// 四份都先算好：同一种模式每次拿到的是同一个对象，依赖它的样式不会白白重算
+const THEMES = {
+  light: { 'green-up': build('light', 'green-up'), 'red-up': build('light', 'red-up') },
+  dark: { 'green-up': build('dark', 'green-up'), 'red-up': build('dark', 'red-up') },
+} as const;
+
+export function themeFor(scheme: 'light' | 'dark', convention: ColorConvention): ThemeColors {
+  return THEMES[scheme][convention];
+}
 
 export const Fonts = Platform.select({
   ios: { sans: 'system-ui', mono: 'ui-monospace' },

@@ -58,8 +58,8 @@ describe('数字', () => {
 
 describe('颜色', () => {
   test('涨绿跌红，没有数或持平用次要色', () => {
-    expect(changeColor(0.01)).toBe('up');
-    expect(changeColor(-0.01)).toBe('down');
+    expect(changeColor(0.01)).toBe('rise');
+    expect(changeColor(-0.01)).toBe('fall');
     expect(changeColor(0)).toBe('textSecondary');
     expect(changeColor(null)).toBe('textSecondary');
   });

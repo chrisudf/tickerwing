@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { tileColor, tileLetters } from '@/components/ticker-icon';
 import { zoneBarPosition } from '@/components/zone-bar';
+import { Colors, themeFor } from '@/constants/theme';
 import { cacheScope } from '@/lib/api';
 import { forgetPushToken, registeredToken } from '@/lib/device';
 import { notificationUrl, safeTarget } from '@/lib/push';
@@ -145,5 +146,19 @@ describe('本机缓存按人分开', () => {
     expect(await registeredToken()).toBe('ExponentPushToken[x]');
     await forgetPushToken();
     expect(await registeredToken()).toBeNull();
+  });
+});
+
+describe('涨跌颜色', () => {
+  test('默认绿涨红跌；换成红涨绿跌只对调涨跌两色，别的颜色不动', () => {
+    const green = themeFor('light', 'green-up');
+    const red = themeFor('light', 'red-up');
+    expect([green.rise, green.fall]).toEqual([Colors.light.up, Colors.light.down]);
+    expect([red.rise, red.fall]).toEqual([Colors.light.down, Colors.light.up]);
+    // 「好 / 坏」的颜色（确认、报错、危险按钮）不跟着换
+    expect([red.up, red.down, red.urgent]).toEqual([green.up, green.down, green.urgent]);
+    expect(themeFor('dark', 'red-up').rise).toBe(Colors.dark.down);
+    // 同一种模式拿到的是同一个对象
+    expect(themeFor('dark', 'red-up')).toBe(themeFor('dark', 'red-up'));
   });
 });
