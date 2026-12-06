@@ -438,7 +438,7 @@ function LoginMethods({ user }: { user: User }) {
   const [seenBind, setSeenBind] = useState<string | undefined>(undefined);
   if (bind !== seenBind) {
     setSeenBind(bind);
-    if (bind === 'email') setEmailOpen(true);
+    if (bind === 'email') setStep('bind-email');
   }
   useEffect(() => {
     if (bind === 'email') router.setParams({ bind: undefined });
