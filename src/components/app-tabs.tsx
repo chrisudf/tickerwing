@@ -21,9 +21,10 @@ export default function AppTabs() {
       <NativeTabs.Trigger name="feed">
         <NativeTabs.Trigger.Label>动态</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon sf="bell" md="notifications" />
-        <NativeTabs.Trigger.Badge hidden={unread === 0}>
-          {unread > 99 ? '99+' : String(unread)}
-        </NativeTabs.Trigger.Badge>
+        {/* 没有未读时整个 Badge 不渲染：给了文字以后 hidden 不起作用，会显示一个红色的 0 */}
+        {unread > 0 ? (
+          <NativeTabs.Trigger.Badge>{unread > 99 ? '99+' : String(unread)}</NativeTabs.Trigger.Badge>
+        ) : null}
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="settings">
         <NativeTabs.Trigger.Label>设置</NativeTabs.Trigger.Label>
