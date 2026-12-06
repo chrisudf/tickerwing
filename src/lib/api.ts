@@ -94,8 +94,11 @@ export type User = {
   google?: string | null;
 };
 
-/** 登录页开哪些按钮：服务器给的 Google Web 客户端 ID（没开是 null）、能不能发邮件 */
-export type AuthConfig = { google_client_id: string | null; mail: boolean };
+/**
+ * 登录页开哪些按钮：服务器给的 Google Web 客户端 ID（没开是 null）、能不能发邮件、
+ * 注册要不要先验证邮箱（signup_email；老服务器没有这个字段 = 走老的直接注册）
+ */
+export type AuthConfig = { google_client_id: string | null; mail: boolean; signup_email?: boolean };
 
 /** 注册、密码登录、重置密码的返回 */
 export type AuthResult = { token: string; user: User };
