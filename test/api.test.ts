@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 import { ApiError, normalizeServerUrl, publicPost, request } from '@/lib/api';
+import { pinnedServer, serverUrlProblem } from '@/lib/server';
 
 const session = { serverUrl: 'https://example.test', token: 'tok' };
 
@@ -41,6 +42,45 @@ describe('服务器地址', () => {
     expect(normalizeServerUrl('http://localhost:8756///')).toBe('http://localhost:8756');
     expect(normalizeServerUrl('HTTPS://Example.com')).toBe('HTTPS://Example.com');
     expect(normalizeServerUrl('   ')).toBe('');
+  });
+
+  test('https 都行；明文 http 只放行本机和局域网', () => {
+    for (const ok of [
+      'https://example.com',
+      'HTTPS://Example.com:8443',
+      'http://localhost:8756',
+      'http://127.0.0.1:8756',
+      'http://10.0.2.2:8756',
+      'http://192.168.1.20:8756',
+      'http://172.20.0.3',
+      'http://[::1]:8756',
+      'http://macbook.local:8756',
+    ]) {
+      expect(serverUrlProblem(ok)).toBeNull();
+    }
+    for (const bad of [
+      'http://example.com',
+      'http://172.32.0.1',
+      'http://11.0.0.1',
+      // 用户名部分冒充本机的写法
+      'http://localhost@evil.example',
+      'http://localhost.evil.example',
+      'http://evil.example/localhost',
+    ]) {
+      expect(serverUrlProblem(bad)).toContain('https');
+    }
+    expect(serverUrlProblem('')).toBe('请填服务器地址');
+    expect(serverUrlProblem('ftp://example.com')).toBe('服务器地址格式不对');
+  });
+
+  test('正式包设了 https 地址才写死；开发环境、没设、显式放开都让用户填', () => {
+    expect(pinnedServer('https://api.example.com/', false, undefined)).toBe('https://api.example.com');
+    expect(pinnedServer('api.example.com', false, undefined)).toBe('https://api.example.com');
+    expect(pinnedServer('https://api.example.com', true, undefined)).toBeNull();
+    expect(pinnedServer('https://api.example.com', false, '1')).toBeNull();
+    expect(pinnedServer(undefined, false, undefined)).toBeNull();
+    expect(pinnedServer('', false, undefined)).toBeNull();
+    expect(pinnedServer('http://192.168.1.2:8756', false, undefined)).toBeNull();
   });
 });
 

@@ -42,12 +42,20 @@ export function groupCode(code: string): string {
   return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
 }
 
-/** 发给对方的话：邀请码 */
-export function inviteMessage(code: string, serverUrl: string, days: number, permanent = false): string {
+/**
+ * 发给对方的话：邀请码。serverUrl = null 表示这个包的服务器地址是写死的，对方不用填，也就不提。
+ */
+export function inviteMessage(
+  code: string,
+  serverUrl: string | null,
+  days: number,
+  permanent = false,
+): string {
   return (
     `TickerWing 邀请码：${code}\n` +
-    `${permanent ? '长期有效' : `${days} 天内有效`}，只能用一次。打开 app 选「注册」，服务器地址填 ${serverUrl}，` +
-    `再填这个邀请码，用户名和密码自己设。`
+    `${permanent ? '长期有效' : `${days} 天内有效`}，只能用一次。打开 app，在登录页点「有邀请码？注册」，` +
+    (serverUrl ? `服务器地址填 ${serverUrl}，` : '') +
+    `填上这个邀请码，用户名和密码自己设。`
   );
 }
 

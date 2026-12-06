@@ -45,8 +45,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      # 可选：仓库 Settings → Variables 里设 EXPO_PUBLIC_API_URL，登录页的服务器地址会预填
+      # 仓库 Settings → Variables 里设 EXPO_PUBLIC_API_URL（https://…）：正式包的服务器地址就写死成它，
+      # 登录页不显示输入框（原因见 README「服务器地址：正式包里写死」）。没设的话登录页让用户自己填
       EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL }}
+      EXPO_PUBLIC_ALLOW_CUSTOM_SERVER: ${{ vars.EXPO_PUBLIC_ALLOW_CUSTOM_SERVER }}
       # 只有可信的代码才拿得到签名密钥：推 build-* tag，或在 main 上手动 Run workflow。
       # 别的分支手动跑、PR 构建都照旧用 debug 密钥（那些代码会在这个 job 里执行，可能把密钥带走）
       # main 上的推送只写缓存
@@ -109,6 +111,16 @@ jobs:
             echo "::error::仓库 Secrets 里没有 GOOGLE_SERVICES_JSON_BASE64，安卓推送配置不全，不能出包"
             exit 1
           fi
+
+      # 正式签名的包应该只连一个写死的服务器；没设变量时不拦（自己架服务器的人可能就是要让用户填），只提醒
+      - name: Check pinned server
+        if: env.SIGN == 'true'
+        run: |
+          case "$EXPO_PUBLIC_API_URL" in
+            https://*) echo "服务器地址写死为 $EXPO_PUBLIC_API_URL" ;;
+            "") echo "::warning::没设 EXPO_PUBLIC_API_URL：这个包的登录页会让用户自己填服务器地址" ;;
+            *) echo "::warning::EXPO_PUBLIC_API_URL 不是 https:// 开头，不会被写死，登录页会让用户自己填" ;;
+          esac
 
       # android/ 不进仓库，每次由 app.json 生成
       - name: Expo prebuild

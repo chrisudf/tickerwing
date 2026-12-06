@@ -2,6 +2,7 @@ import { createContext, use, useEffect, useState, type ReactNode } from 'react';
 
 import { ApiError, normalizeServerUrl, publicPost, request, type AuthResult, type Me, type Session } from '@/lib/api';
 import { disablePush, forgetPushToken } from '@/lib/device';
+import { serverUrlProblem } from '@/lib/server';
 import { clearSession, loadSession, saveSession } from '@/lib/storage';
 
 type SessionContextValue = {
@@ -63,7 +64,8 @@ export function parseSession(raw: string | null): Session | null {
 
 function serverOrThrow(raw: string): string {
   const url = normalizeServerUrl(raw);
-  if (!url) throw new ApiError(0, '请填服务器地址');
+  const problem = serverUrlProblem(url);
+  if (problem) throw new ApiError(0, problem);
   return url;
 }
 

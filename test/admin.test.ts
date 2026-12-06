@@ -76,6 +76,10 @@ describe('管理页', () => {
     const p = inviteMessage('Xy_9-abc', 'https://example.com', 30, true);
     expect(p).toContain('长期有效');
     expect(p).not.toContain('30 天');
+    // 服务器地址写死的包：对方不用填地址，话里也不提
+    const pinned = inviteMessage('Xy_9-abc', null, 30);
+    expect(pinned).toContain('Xy_9-abc');
+    expect(pinned).not.toContain('服务器地址');
     const r = resetMessage('ABCD2345', 'mom', 15);
     expect(r).toContain('ABCD-2345');
     expect(r).toContain('用户名填 mom');

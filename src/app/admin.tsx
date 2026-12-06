@@ -34,6 +34,7 @@ import {
   useSetInvitePermanent,
   useSignOutUser,
 } from '@/lib/queries';
+import { pinnedServer } from '@/lib/server';
 import { useSession } from '@/lib/session';
 
 const now = () => Date.now() / 1000;
@@ -160,7 +161,12 @@ function InvitesCard() {
       {fresh?.code ? (
         <OneTimeCode
           code={fresh.code}
-          message={inviteMessage(fresh.code, session?.serverUrl ?? '', days, !!fresh.permanent)}
+          message={inviteMessage(
+            fresh.code,
+            pinnedServer() ? null : (session?.serverUrl ?? ''),
+            days,
+            !!fresh.permanent,
+          )}
           hint="只显示这一次，离开这页就看不到了。分享出去，或长按复制。"
         />
       ) : null}

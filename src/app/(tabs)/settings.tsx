@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 
 import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
+import { PasswordInput } from '@/components/password-input';
 import { TabScreen, useTabScreenPadding } from '@/components/screen';
 import { TimeField } from '@/components/time-field';
 import { Button, Card, Divider, SectionTitle, T } from '@/components/ui';
@@ -205,15 +206,12 @@ function AccountActions({ user }: { user: User }) {
     onChange: (v: string) => void,
     isNew = false,
   ) => (
-    <KeyboardTextInput
+    <PasswordInput
       style={input}
       value={value}
       onChangeText={onChange}
       placeholder={label}
       placeholderTextColor={theme.textMuted}
-      secureTextEntry
-      autoCapitalize="none"
-      autoCorrect={false}
       autoComplete={isNew ? 'new-password' : 'current-password'}
       textContentType={isNew ? 'newPassword' : 'password'}
       accessibilityLabel={label}
