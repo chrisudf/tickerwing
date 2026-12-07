@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
 import { ApiError, fetchAuthConfig } from '@/lib/api';
-import { GoogleCancelled, googleAvailable, googleIdToken, setGoogleModuleForTest } from '@/lib/google';
+import {
+  GoogleCancelled,
+  googleAvailable,
+  googleEnabledOn,
+  googleIdToken,
+  setGoogleModuleForTest,
+} from '@/lib/google';
 
 const realFetch = globalThis.fetch;
 
@@ -32,6 +38,20 @@ function fakeGoogle(signIn: () => Promise<unknown>) {
   setGoogleModuleForTest(mod as never);
   return GoogleSignin;
 }
+
+describe('哪些平台给用 Google 登录', () => {
+  test('安卓给；网页版不给', () => {
+    expect(googleEnabledOn('android', undefined)).toBe(true);
+    expect(googleEnabledOn('web', '1')).toBe(false);
+  });
+
+  test('iOS 默认不给（没配 URL scheme、没有 Sign in with Apple），出包时设了开关才给', () => {
+    expect(googleEnabledOn('ios', undefined)).toBe(false);
+    expect(googleEnabledOn('ios', '')).toBe(false);
+    expect(googleEnabledOn('ios', '0')).toBe(false);
+    expect(googleEnabledOn('ios', '1')).toBe(true);
+  });
+});
 
 describe('Google 登录封装', () => {
   test('没有原生模块（Expo Go）时不可用', () => {
