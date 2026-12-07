@@ -135,3 +135,36 @@ describe('一行要不要重画', () => {
     expect(sameLiveRow(a, { ...a, as_of: '2026-12-05' })).toBe(true);
   });
 });
+
+describe('一行要不要重画：字段登记', () => {
+  // Required<LiveRow>：Row 加了新字段，这里不补上 tsc 就报错。补的时候想清楚：
+  // 自选页这一行画不画它？画就要进 sameLiveRow，不画就写进 NOT_DRAWN。
+  // （12/07 合 main 时风险灯的 risk 字段就是这样漏了：灯变了这一行不重画）
+  const full: Required<LiveRow> = {
+    ...base,
+    zone: { lo: 90, hi: 110, asof: '2026-11-28', source: 'default' },
+    zone_pos: { where: 'in', pct: 50, label: '价值区内' },
+    earnings: '2026-12-10',
+    exdiv: '2026-12-12',
+    state_since: '2026-11-20',
+    pe: { ttm_pe: 30, r10: 40, fy2_pe: 25, ntm_pe: 28, fy2_down: false, asof: '2026-12-04' },
+    pe_pending: false,
+    risk: { dd52: false, below200: false, market: false, count: 0, level: 'normal' },
+    ext: { session: 'pre', price: 101, change_pct: 1, time: 1 },
+    live: true,
+  };
+  /** 自选页这一行不画的字段：变了也不用重画 */
+  const NOT_DRAWN = new Set(['as_of', 'state_since', 'exdiv', 'live']);
+
+  function changed(v: unknown): unknown {
+    if (typeof v === 'boolean') return !v;
+    if (typeof v === 'number') return v + 1;
+    if (typeof v === 'string') return `${v}-x`;
+    return null; // 对象：整个没了
+  }
+
+  test.each(Object.keys(full))('%s', (key) => {
+    const other = { ...full, [key]: changed(full[key as keyof LiveRow]) } as LiveRow;
+    expect(sameLiveRow(full, other)).toBe(NOT_DRAWN.has(key));
+  });
+});
