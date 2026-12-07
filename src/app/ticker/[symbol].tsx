@@ -34,6 +34,7 @@ import {
 } from '@/lib/format';
 import { usableQuotes, withQuote, type LiveRow } from '@/lib/live';
 import { useCard, useOffering, useQuotes, useSaveZone } from '@/lib/queries';
+import { RISK_HELP, riskView } from '@/lib/risk';
 import { stateView } from '@/lib/state';
 import { useQuoteStream } from '@/lib/stream';
 
@@ -119,6 +120,7 @@ export default function TickerScreen() {
             <PriceChartCard ticker={ticker} zone={data.row.zone} />
             <ZoneCard card={data} row={row ?? data.row} />
             <TechCard card={data} />
+            <RiskCard card={data} />
             <ValuationCard card={data} />
             <Link href={{ pathname: '/financials/[symbol]', params: { symbol: ticker } }} asChild>
               <Pressable accessibilityRole="button" accessibilityLabel={`${ticker} 财务图表`}>
@@ -386,6 +388,39 @@ function TechCard({ card }: { card: CardData }) {
         <Stat label="距 200 日线" value={signedPct(t.vs_sma200_pct)} color={changeColor(t.vs_sma200_pct)} />
         <Stat label="距 52 周高" value={signedPct(t.from_52w_high_pct)} color={changeColor(t.from_52w_high_pct)} />
       </View>
+    </Card>
+  );
+}
+
+function RiskCard({ card }: { card: CardData }) {
+  const rv = riskView(card.row.risk);
+  if (!rv) return null;
+  return (
+    <Card>
+      <SectionTitle
+        right={
+          <T variant="small" color={rv.color}>
+            {rv.label}
+          </T>
+        }>
+        风险灯
+      </SectionTitle>
+      <View style={styles.stats}>
+        {rv.lights.map((l) => (
+          <Stat
+            key={l.name}
+            label={l.name}
+            value={l.on ? '亮' : l.on === null ? '数据不够' : '灭'}
+            color={l.on ? 'down' : 'textSecondary'}
+          />
+        ))}
+      </View>
+      <T variant="caption" color="textMuted">
+        {rv.lights.map((l) => `${l.name}：${l.rule}`).join('；')}
+      </T>
+      <T variant="small" color="textSecondary">
+        {RISK_HELP}
+      </T>
     </Card>
   );
 }

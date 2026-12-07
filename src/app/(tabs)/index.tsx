@@ -29,6 +29,7 @@ import {
   signedPct,
 } from '@/lib/format';
 import { tick, usableQuotes, withQuote, type LiveRow } from '@/lib/live';
+import { riskView } from '@/lib/risk';
 import { stateView } from '@/lib/state';
 import { useQuotes, useReorderWatchlist, useWatchlist } from '@/lib/queries';
 import { useQuoteStream, type StreamState } from '@/lib/stream';
@@ -237,6 +238,9 @@ function WatchRow({ row }: { row: LiveRow }) {
 
   const zoneLabel = row.zone_pos?.where === 'in' ? '区内' : (row.zone_pos?.label ?? '');
   const sv = stateView(row);
+  // 风险灯只在亮了的时候占一行：0 盏是常态，天天显示就成了噪音
+  const rv = riskView(row.risk);
+  const riskLine = rv && rv.lit ? `风险${rv.label} · ${rv.lit}` : null;
 
   return (
     <Sortable.Touchable
@@ -245,7 +249,7 @@ function WatchRow({ row }: { row: LiveRow }) {
       onTouchesUp={() => pressed.set(withTiming(0, { duration: 160 }))}
       accessible
       accessibilityRole="button"
-      accessibilityLabel={`${row.ticker} 详情`}
+      accessibilityLabel={`${row.ticker} 详情${riskLine && rv ? `，风险${rv.label}：${rv.lit}` : ''}`}
       accessibilityHint="长按可以拖动排序"
       onAccessibilityTap={open}>
       <Animated.View style={[styles.row, surface]}>
@@ -297,6 +301,12 @@ function WatchRow({ row }: { row: LiveRow }) {
                 </>
               ) : null}
             </View>
+          ) : null}
+
+          {riskLine && rv ? (
+            <T variant="caption" color={rv.color} numberOfLines={1} style={styles.tabular}>
+              {riskLine}
+            </T>
           ) : null}
 
           {sub.length ? (

@@ -2,6 +2,7 @@
  * 后端 /api/m/* 的类型和请求函数。字段和 sec-filing-downloader 的 app/mobile_service.py 一一对应，
  * 那边改了返回形状，这里要跟着改。
  */
+import type { Risk } from '@/lib/risk';
 
 export type Session = { serverUrl: string; token: string };
 
@@ -62,6 +63,8 @@ export type Row = {
   } | null;
   /** 服务器正在后台现算这只票的 PE（刚加进名单、表里还没有）；旧服务器没有这个字段 */
   pe_pending?: boolean;
+  /** 风险灯（scanner 算、服务器转过来）；旧服务器没有这个字段 */
+  risk?: Risk | null;
 };
 
 export type Watchlist = { scan: ScanMeta | null; custom: boolean; rows: Row[] };
