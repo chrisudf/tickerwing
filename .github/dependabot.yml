@@ -8,6 +8,10 @@ updates:
       interval: weekly
     commit-message:
       prefix: ci
+    # 一周的升级合成一个 PR（2026-12-07 第一次跑开了 5 个，每个都要单独过一遍 CI 和 APK）
+    groups:
+      actions:
+        patterns: ['*']
   # npm 依赖的版本跟着 Expo SDK 走（npx expo install --fix），不让 Dependabot 开例行升级的 PR；
   # 上限设 0 以后它只在有安全公告时开 PR
   - package-ecosystem: npm
