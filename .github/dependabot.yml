@@ -12,6 +12,13 @@ updates:
     groups:
       actions:
         patterns: ['*']
+    # gradle/actions v6 起缓存改成专有组件，升级 = 接受 Gradle 的使用条款（2026-12-07 用户定不接受）：
+    # 停在 v5，只收 v5 的小版本
+    ignore:
+      - dependency-name: gradle/actions/*
+        update-types: ['version-update:semver-major']
+      - dependency-name: gradle/actions
+        update-types: ['version-update:semver-major']
   # npm 依赖的版本跟着 Expo SDK 走（npx expo install --fix），不让 Dependabot 开例行升级的 PR；
   # 上限设 0 以后它只在有安全公告时开 PR
   - package-ecosystem: npm

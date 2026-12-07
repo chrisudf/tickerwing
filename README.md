@@ -288,7 +288,8 @@ base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。PR 构建和别�
 
 **工作流里的 Action 都钉在 commit 上**（`uses: 名字@<40 位 commit> # v4`），不写 `@v4`：tag 上游能改写，
 而打包 job 里有签名密钥。升级由 Dependabot 每周开一个 PR（`.github/dependabot.yml`，一周的升级合在一起），PR 里会同时改 commit 和
-后面的版本注释。Dependabot 的 PR 和 fork 来的 PR 一样拿不到仓库 Secrets，APK 构建去掉推送配置照常打，只确认打得出来；手动加新 Action 时用 `git ls-remote https://github.com/<名字> 'refs/tags/<版本>^{}'` 查 commit。
+后面的版本注释。Dependabot 的 PR 和 fork 来的 PR 一样拿不到仓库 Secrets，APK 构建去掉推送配置照常打，只确认打得出来；
+`gradle/actions` 停在 v5：v6 起它的缓存是专有组件，升级要接受 Gradle 的使用条款，没接受，Dependabot 也不再提 v6；手动加新 Action 时用 `git ls-remote https://github.com/<名字> 'refs/tags/<版本>^{}'` 查 commit。
 CI 另跑一步 `npm audit`（只看运行时依赖的高危项，只提醒、不拦合并）。
 
 正式证书的 SHA-256 指纹（打包日志里 "Show signing certificate" 一步会打出来，对得上才是正式密钥签的）：
