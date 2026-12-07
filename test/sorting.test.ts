@@ -117,7 +117,7 @@ describe('本机存的排法', () => {
 });
 
 describe('一行要不要重画', () => {
-  test('内容一样的两个对象算没变；价、盘前价、价值区变了算变', () => {
+  test('内容一样的两个对象算没变；价、盘前价、价值区、风险灯变了算变', () => {
     const a = rows[0];
     expect(sameLiveRow(a, { ...a, zone: { ...a.zone! }, zone_pos: { ...a.zone_pos! } })).toBe(true);
     expect(sameLiveRow(a, { ...a, close: 150.01 })).toBe(false);
@@ -125,6 +125,12 @@ describe('一行要不要重画', () => {
     expect(
       sameLiveRow(a, { ...a, ext: { session: 'pre', price: 151, change_pct: 0.6, time: 1 } }),
     ).toBe(false);
+    // 风险灯亮了、等级变了也算（行上会多一行风险）
+    const risk = { dd52: false, below200: false, market: false, count: 0, level: 'normal' as const };
+    const r = { ...a, risk };
+    expect(sameLiveRow(r, { ...a, risk: { ...risk } })).toBe(true);
+    expect(sameLiveRow(r, { ...a, risk: { ...risk, below200: true, count: 1, level: 'watch' } })).toBe(false);
+    expect(sameLiveRow(r, { ...a, risk: null })).toBe(false);
     // 页面上不画的字段（扫描日期、报价时间）变了不算
     expect(sameLiveRow(a, { ...a, as_of: '2026-12-05' })).toBe(true);
   });
