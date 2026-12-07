@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { FlatList, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
+import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 
 import { F13Asof, F13Bar } from '@/components/f13-card';
 import { Card, Placeholder, T } from '@/components/ui';
@@ -144,24 +144,27 @@ function Header({
           </T>
         </Card>
       )}
-      <View style={[styles.toggle, { backgroundColor: theme.backgroundElement }]}>
-        {filters.map((f) => {
-          const selected = f.key === filter;
-          return (
-            <Pressable
-              key={f.key}
-              accessibilityRole="button"
-              accessibilityState={{ selected }}
-              accessibilityLabel={f.key === 'early' ? '抢先看已交下一季的几家' : `只看${f.label}`}
-              onPress={() => onFilter(f.key)}
-              style={[styles.toggleItem, selected ? { backgroundColor: theme.card } : null]}>
-              <T variant="small" color={selected ? 'text' : 'textSecondary'}>
-                {f.label}
-              </T>
-            </Pressable>
-          );
-        })}
-      </View>
+      {/* 五个选项在 320pt 宽的小屏上放不下，横向可滑 */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.toggleScroll}>
+        <View style={[styles.toggle, { backgroundColor: theme.backgroundElement }]}>
+          {filters.map((f) => {
+            const selected = f.key === filter;
+            return (
+              <Pressable
+                key={f.key}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                accessibilityLabel={f.key === 'early' ? '抢先看已交下一季的几家' : `只看${f.label}`}
+                onPress={() => onFilter(f.key)}
+                style={[styles.toggleItem, selected ? { backgroundColor: theme.card } : null]}>
+                <T variant="small" color={selected ? 'text' : 'textSecondary'}>
+                  {f.label}
+                </T>
+              </Pressable>
+            );
+          })}
+        </View>
+      </ScrollView>
     </View>
   );
 }
@@ -204,6 +207,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
   header: { gap: Spacing.three, marginBottom: Spacing.two },
+  toggleScroll: { flexGrow: 0 },
   toggle: { flexDirection: 'row', alignSelf: 'flex-start', borderRadius: Radius.pill, padding: 3 },
   toggleItem: { paddingVertical: 6, paddingHorizontal: Spacing.three, borderRadius: Radius.pill },
   row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
