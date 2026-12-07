@@ -402,6 +402,24 @@ export type F13 = {
   split: { factor: number | null; checked: boolean };
   top: F13Action[];
   actions: F13Action[];
+  /** 抢先看：下一季已结束、截止日未到时，已交下一季的那几家（和他们自己的本季比）。
+   * 不在申报期里是 null；老服务器没有这个字段。不进上面的家数。 */
+  early?: F13Early | null;
+};
+
+export type F13Early = {
+  /** 下一季的季末，如 2026-12-31 */
+  period: string;
+  /** 这一季的 13F 截止日 */
+  deadline: string;
+  /** 已交、而且本季也交了（能比）的家数 */
+  filed: number;
+  holders: number;
+  counts: Record<F13ActionKind | 'minor', number>;
+  summary: string;
+  split: { factor: number | null; checked: boolean };
+  top: F13Action[];
+  actions: F13Action[];
 };
 
 export type Company = {
