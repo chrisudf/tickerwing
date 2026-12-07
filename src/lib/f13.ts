@@ -2,7 +2,7 @@
  * 13F 卡片和明细页共用的文字、颜色。纯函数，方便测。
  */
 import type { ThemeColor } from '@/constants/theme';
-import type { F13, F13Action, F13ActionKind } from '@/lib/api';
+import type { F13, F13Action, F13ActionKind, F13Early } from '@/lib/api';
 
 /** 2026-09-30 -> Q3 2026 */
 export function quarterLabel(period: string): string {
@@ -80,11 +80,27 @@ export function coverageText(d: Pick<F13, 'tracked' | 'reported' | 'next_deadlin
   return `跟踪 ${d.tracked} 家，本季可比 ${d.reported} 家 · 下次 13F 截止 ${d.next_deadline}`;
 }
 
-export type F13Filter = 'all' | 'open' | 'add' | 'reduce';
+/** 抢先看有没有东西可显示：在申报期里、而且已经有人交了 */
+export function hasEarly(d: Pick<F13, 'early'>): d is { early: F13Early } {
+  return !!d.early && d.early.filed > 0;
+}
+
+/** 抢先看 Q4 2026 · 已交 9 家（截止 2/16） */
+export function earlyTitle(e: Pick<F13Early, 'period' | 'filed' | 'deadline'>): string {
+  return `抢先看 ${quarterLabel(e.period)} · 已交 ${e.filed} 家（截止 ${monthDay(e.deadline)}）`;
+}
+
+/** 抢先看那一段的说明：和谁比、为什么不进家数 */
+export function earlyNote(e: Pick<F13Early, 'period' | 'deadline'>, current: string): string {
+  return `已交 ${quarterLabel(e.period)} 的几家，和他们自己的 ${quarterLabel(current)} 比。只有一部分人交了，不进上面的家数；截止 ${monthDay(e.deadline)} 前还会有人交，之后整体换季。`;
+}
+
+/** 明细页的筛选：'early' = 换成抢先看那批人的动作 */
+export type F13Filter = 'all' | 'open' | 'add' | 'reduce' | 'early';
 
 /** 明细页的筛选：建 / 清合在一起看（开新仓和完全退出最有信息量） */
 export function matchesFilter(a: F13Action, f: F13Filter): boolean {
-  if (f === 'all') return true;
+  if (f === 'all' || f === 'early') return true;
   if (f === 'open') return a.action === 'new' || a.action === 'sold';
   return a.action === f;
 }

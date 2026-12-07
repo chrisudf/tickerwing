@@ -7,6 +7,9 @@ import {
   asofText,
   barSegments,
   coverageText,
+  earlyNote,
+  earlyTitle,
+  hasEarly,
   matchesFilter,
   monthDay,
   quarterLabel,
@@ -93,5 +96,40 @@ describe('明细页筛选', () => {
     expect(matchesFilter(act({ action: 'add' }), 'open')).toBe(false);
     expect(matchesFilter(act({ action: 'reduce' }), 'reduce')).toBe(true);
     expect(matchesFilter(act({ action: 'hold' }), 'all')).toBe(true);
+  });
+});
+
+describe('抢先看', () => {
+  const early = {
+    period: '2026-12-31',
+    deadline: '2027-02-16',
+    filed: 3,
+    holders: 2,
+    counts: { new: 1, add: 0, reduce: 1, sold: 0, hold: 0, minor: 0 },
+    summary: '已交的 3 家：建仓 1 家、减仓 1 家',
+    split: { factor: 1, checked: true },
+    top: [],
+    actions: [],
+  };
+
+  test('只有在申报期里、而且有人交了才显示', () => {
+    expect(hasEarly({ early })).toBe(true);
+    expect(hasEarly({ early: { ...early, filed: 0 } })).toBe(false);
+    expect(hasEarly({ early: null })).toBe(false);
+    expect(hasEarly({})).toBe(false); // 老服务器没有这个字段
+  });
+
+  test('标题和说明', () => {
+    expect(earlyTitle(early)).toBe('抢先看 Q4 2026 · 已交 3 家（截止 2/16）');
+    const note = earlyNote(early, '2026-09-30');
+    expect(note).toContain('Q4 2026');
+    expect(note).toContain('Q3 2026');
+    expect(note).toContain('不进上面的家数');
+  });
+
+  test('抢先看那一栏不再按动作过滤', () => {
+    for (const action of ['new', 'add', 'reduce', 'sold', 'hold'] as const) {
+      expect(matchesFilter(act({ action }), 'early')).toBe(true);
+    }
   });
 });
