@@ -61,13 +61,15 @@ describe('动态的类别筛选', () => {
     item('6', 'exdiv'),
     item('7', 'state'),
     item('8', '以后才有的类别'),
+    item('9', 'brief'),
   ];
   const ids = (f: Parameters<typeof filterFeed>[1]) => filterFeed(items, f).map((i) => i.id).join('');
 
   test('和设置页「通知」的四类同一套分法；不认识的类别只在「全部」里', () => {
-    expect(ids('all')).toBe('12345678');
+    expect(ids('all')).toBe('123456789');
     expect(ids('state')).toBe('127');
-    expect(ids('filing')).toBe('3');
+    // 财报速看是业绩 8-K，归在申报里
+    expect(ids('filing')).toBe('39');
     expect(ids('insider')).toBe('4');
     expect(ids('calendar')).toBe('56');
   });
