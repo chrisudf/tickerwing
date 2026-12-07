@@ -64,6 +64,8 @@ const FILTER_OF: Record<FeedItem['kind'], FeedFilter> = {
   state: 'state',
   floor: 'state',
   filing: 'filing',
+  // 财报速看就是一份业绩 8-K：放在「申报」里，不另开一类
+  brief: 'filing',
   insider: 'insider',
   earnings: 'calendar',
   exdiv: 'calendar',

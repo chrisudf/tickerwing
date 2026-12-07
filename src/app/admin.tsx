@@ -11,6 +11,7 @@ import {
   type ScrollViewInstance,
 } from 'react-native';
 
+import { EarningsAdminCard } from '@/components/earnings-admin';
 import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { PasswordInput } from '@/components/password-input';
 import { Button, Card, Divider, Placeholder, SectionTitle, T } from '@/components/ui';
@@ -34,6 +35,7 @@ import { confirm } from '@/lib/confirm';
 import { GoogleCancelled, googleAvailable, googleIdToken } from '@/lib/google';
 import {
   REAUTH_KEY,
+  useAdminEarnings,
   useAdminInvites,
   useAdminUsers,
   useAuthConfig,
@@ -74,7 +76,8 @@ export default function AdminScreen() {
   const me = useMe();
   const invites = useAdminInvites();
   const users = useAdminUsers();
-  const pull = usePullRefresh(invites.refetch, users.refetch);
+  const earnings = useAdminEarnings();
+  const pull = usePullRefresh(invites.refetch, users.refetch, earnings.refetch);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const qc = useQueryClient();
   const [reauth, setReauth] = useState<ReauthStep>(null);
@@ -120,6 +123,7 @@ export default function AdminScreen() {
           ) : null}
           <InvitesCard />
           <UsersCard />
+          <EarningsAdminCard />
         </ScrollView>
       </KeyboardAvoid>
     </ReauthContext>

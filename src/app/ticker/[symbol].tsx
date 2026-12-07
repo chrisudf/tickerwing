@@ -10,6 +10,7 @@ import {
   type ScrollViewInstance,
 } from 'react-native';
 
+import { EarningsCard } from '@/components/earnings-brief';
 import { F13Card } from '@/components/f13-card';
 import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { PriceChartCard } from '@/components/price-chart';
@@ -139,6 +140,8 @@ export default function TickerScreen() {
             <TechCard card={data} />
             <RiskCard card={data} />
             <ValuationCard card={data} />
+            {/* 没有内容（ETF、指数、服务器没开）时这张卡片自己不显示 */}
+            <EarningsCard ticker={ticker} />
             <Link href={{ pathname: '/financials/[symbol]', params: { symbol: ticker } }} asChild>
               <Pressable accessibilityRole="button" accessibilityLabel={`${ticker} 财务图表`}>
                 <Card style={styles.linkCard}>

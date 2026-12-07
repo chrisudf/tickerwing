@@ -36,6 +36,7 @@ const KIND_LABEL: Record<FeedItem['kind'], string> = {
   insider: '内部人',
   earnings: '日历',
   exdiv: '日历',
+  brief: '财报',
 };
 
 export default function FeedScreen() {
