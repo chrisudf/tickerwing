@@ -3,7 +3,7 @@
  * 靠拖动改）。选的排法记在本机，下次打开还是它。
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { LiveRow } from '@/lib/live';
 import { NEAR_ZONE_PCT } from '@/lib/state';
@@ -103,16 +103,19 @@ export function parseView(raw: string | null): WatchlistView {
 /** 当前的排法和改它的函数。读本机那份是异步的，读到之前先用默认（我的顺序、全部）。 */
 export function useWatchlistView(): [WatchlistView, (next: Partial<WatchlistView>) => void] {
   const [view, setView] = useState(DEFAULT_VIEW);
+  // 读到之前用户已经点过排法 / 筛选：以点的为准，晚到的本机那份不再覆盖
+  const touched = useRef(false);
   useEffect(() => {
     let alive = true;
     AsyncStorage.getItem(KEY)
-      .then((raw) => alive && raw && setView(parseView(raw)))
+      .then((raw) => alive && raw && !touched.current && setView(parseView(raw)))
       .catch(() => {});
     return () => {
       alive = false;
     };
   }, []);
   const change = (next: Partial<WatchlistView>) => {
+    touched.current = true;
     const merged = { ...view, ...next };
     setView(merged);
     AsyncStorage.setItem(KEY, JSON.stringify(merged)).catch(() => {});

@@ -1,6 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 
-import { directTicker, parseSearch, searchTerm, withTicker } from '@/lib/search';
+import { directTicker, parseSearch, pickOnSubmit, searchTerm, withTicker } from '@/lib/search';
 
 describe('找股票', () => {
   test('搜索词：去首尾空白，最长 40 个字符', () => {
@@ -52,5 +52,22 @@ describe('找股票', () => {
     expect(withTicker(['NVDA', 'TSM'], 'TSM', true)).toEqual(['NVDA', 'TSM']);
     expect(withTicker(['NVDA', 'TSM'], 'NVDA', false)).toEqual(['TSM']);
     expect(withTicker(['NVDA'], 'AAPL', false)).toEqual(['NVDA']);
+  });
+});
+
+describe('找股票：按回车开哪只', () => {
+  const hits = [
+    { ticker: 'AAPL', name: 'Apple Inc' },
+    { ticker: 'APLE', name: 'Apple Hospitality' },
+  ];
+  test('搜到了开搜到的：apple 开 AAPL，不是按代码开 APPLE', () => {
+    expect(pickOnSubmit('apple', hits, directTicker('apple', hits))).toBe('AAPL');
+  });
+  test('代码一模一样的优先，哪怕不在第一条', () => {
+    expect(pickOnSubmit('aple', hits, null)).toBe('APLE');
+  });
+  test('搜不到才按代码直接打开；什么都没有就不开', () => {
+    expect(pickOnSubmit('zzzz', [], directTicker('zzzz', []))).toBe('ZZZZ');
+    expect(pickOnSubmit('苹果', [], directTicker('苹果', []))).toBeNull();
   });
 });

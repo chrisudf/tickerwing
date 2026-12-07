@@ -44,7 +44,8 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
   const term = useDebounced(draft.trim());
   const search = useCompanySearch(term.length >= 2 ? term : '');
   const suggestions =
-    draft.trim().length >= 2 && term === draft.trim()
+    // isPlaceholderData：新词的结果还没回来，手上的是上一个词的（keepPreviousData），不能拿来点
+    draft.trim().length >= 2 && term === draft.trim() && !search.isPlaceholderData
       ? (search.data?.results ?? []).filter((r) => !list.includes(r.ticker)).slice(0, 5)
       : [];
 

@@ -39,6 +39,15 @@ export function directTicker(raw: string, results: CompanyHit[]): string | null 
   return results.some((r) => same(r.ticker.toUpperCase())) ? null : t;
 }
 
+/**
+ * 找股票页按回车开哪只（结果已经是这个词的）：代码一模一样的那条，再是第一条，
+ * 都没有才用「直接打开」那一行（direct，见 directTicker）。
+ */
+export function pickOnSubmit(raw: string, results: CompanyHit[], direct: string | null): string | null {
+  const t = raw.trim().toUpperCase();
+  return results.find((r) => r.ticker.toUpperCase() === t)?.ticker ?? results[0]?.ticker ?? direct;
+}
+
 /** 名单里加一只（放最后）或去掉一只；已经在 / 本来就不在，原样返回 */
 export function withTicker(list: readonly string[], ticker: string, add: boolean): string[] {
   if (add) return list.includes(ticker) ? [...list] : [...list, ticker];

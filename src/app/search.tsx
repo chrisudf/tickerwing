@@ -3,7 +3,7 @@
  * 名单以外的票也能看：个股页对任何代码都开得出来，只是以前没有入口。
  */
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -21,7 +21,7 @@ import { useDebounced } from '@/hooks/use-debounced';
 import { useTheme } from '@/hooks/use-theme';
 import { prettyName } from '@/lib/format';
 import { useCompanySearch, useWatchlist } from '@/lib/queries';
-import { directTicker, searchTerm } from '@/lib/search';
+import { directTicker, pickOnSubmit, searchTerm } from '@/lib/search';
 
 export default function SearchScreen() {
   const theme = useTheme();
@@ -40,6 +40,26 @@ export default function SearchScreen() {
 
   const open = (ticker: string) =>
     router.push({ pathname: '/ticker/[symbol]', params: { symbol: ticker } });
+
+  // 回车：等这个词的结果回来再定开哪只（不然开的是上一个词的第一条）。搜到了开最像的那条：
+  // 代码一模一样的优先，再是第一条；搜不到才按代码直接打开（apple 要开 AAPL，不是 APPLE）
+  const submitted = useRef<string | null>(null);
+  const pick = () => {
+    const t = pickOnSubmit(typed, results, direct);
+    if (t) open(t);
+  };
+  const submit = () => {
+    if (!typed) return;
+    if (waiting) submitted.current = typed;
+    else pick();
+  };
+  // 新结果回来会重画，这里接着办等着的那次回车
+  useEffect(() => {
+    if (submitted.current === null || waiting) return;
+    const was = submitted.current;
+    submitted.current = null;
+    if (was === typed) pick();                // 等的时候又改了字：这次回车作废
+  });
 
   let note: string | null = null;
   if (!typed) note = '输代码或公司名，比如 NVDA、apple。名单以外的票也能看。';
@@ -75,11 +95,7 @@ export default function SearchScreen() {
             autoCorrect={false}
             returnKeyType="search"
             clearButtonMode="while-editing"
-            onSubmitEditing={() => {
-              // 回车：像代码就直接打开，不然打开第一条
-              const t = directTicker(typed, []) ?? results[0]?.ticker;
-              if (t) open(t);
-            }}
+            onSubmitEditing={submit}
             accessibilityLabel="找股票"
           />
           {typed && waiting ? <ActivityIndicator color={theme.textMuted} /> : null}

@@ -14,6 +14,8 @@ const KEY = 'color-convention';
 
 let current: ColorConvention = 'green-up';
 let loaded = false;
+/** 用户在这次启动里动手选过：本机那份读得再晚也不能盖掉 */
+let chosen = false;
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -26,7 +28,7 @@ function load() {
   loaded = true;
   AsyncStorage.getItem(KEY)
     .then((v) => {
-      if (v === 'red-up' && current !== v) {
+      if (!chosen && v === 'red-up' && current !== v) {
         current = v;
         emit();
       }
@@ -51,6 +53,7 @@ export function useColorConvention(): ColorConvention {
 export function setColorConvention(next: ColorConvention) {
   // 用户已经动手选了：不管本机那份读没读完，都以这次选的为准
   loaded = true;
+  chosen = true;
   if (next !== current) {
     current = next;
     emit();

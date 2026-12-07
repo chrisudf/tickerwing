@@ -68,6 +68,8 @@ export function afterFeed(state: SeenState, ids: readonly string[], visiting: bo
 
 const states = new Map<string, SeenState>();
 const loading = new Set<string>();
+/** 退出登录时加一：那之前发出去、还没回来的读盘作废，不能把上一个人的记录放回内存 */
+let generation = 0;
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -82,8 +84,10 @@ function set(scope: string, next: SeenState) {
 function load(scope: string) {
   if (states.has(scope) || loading.has(scope)) return;
   loading.add(scope);
+  const gen = generation;
   AsyncStorage.getItem(PREFIX + scope)
     .then((raw) => {
+      if (gen !== generation) return;
       let seen: string[] | null = null;
       try {
         const v = raw ? JSON.parse(raw) : null;
@@ -99,8 +103,12 @@ function load(scope: string) {
         fresh: new Set(),
       });
     })
-    .catch(() => set(scope, { ...EMPTY, loaded: true, first: true }))
-    .finally(() => loading.delete(scope));
+    .catch(() => {
+      if (gen === generation) set(scope, { ...EMPTY, loaded: true, first: true });
+    })
+    .finally(() => {
+      if (gen === generation) loading.delete(scope);
+    });
 }
 
 function subscribe(listener: () => void) {
@@ -140,6 +148,8 @@ export function leaveFeed(scope: string) {
 
 /** 退出登录：所有账号的记录都清掉（内存里的和本机存的） */
 export async function forgetFeedSeen(): Promise<void> {
+  generation += 1;
+  loading.clear();
   states.clear();
   emit();
   try {

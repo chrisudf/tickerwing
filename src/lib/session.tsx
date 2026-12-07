@@ -153,7 +153,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       email,
       code: code.trim(),
     });
-    await adopt({ serverUrl: url, token: result.token });
+    // 带上用户名：本机缓存马上按这个账号分开，不用等 /me 回来
+    await adopt({ serverUrl: url, token: result.token, user: result.user.name });
   };
 
   const resetPassword = async (serverUrl: string, username: string, code: string, password: string) => {

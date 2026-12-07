@@ -242,7 +242,7 @@ npx expo-doctor
 
 ### 测试
 
-`npm test` 跑 `test/` 下的 22 个文件、194 个用例，一两秒跑完，不联网、不需要模拟器：
+`npm test` 跑 `test/` 下的 23 个文件、200 个用例，一两秒跑完，不联网、不需要模拟器：
 
 | 文件 | 测什么 |
 |---|---|
@@ -267,6 +267,7 @@ npx expo-doctor
 | `keyboard.test.tsx` | 给键盘让位：键盘上沿换成窗口坐标、被盖住的高度、要滚多少；iOS 不多包一层 |
 | `email-nudge.test.ts` | 自选页「绑定邮箱」提醒什么时候出、关掉后按服务器 + 用户名记住 |
 | `login-signup.test.tsx` | 注册页：服务器要先验邮箱时填邮箱 → 发码 → 填码，填码时可以回去改；老服务器照旧直接注册；回 need_email 就地换成邮箱注册 |
+| `hydration-race.test.tsx` | 本机存的设置读回来之前用户已经改了（排序、涨跌颜色）或已经退出登录（未读）：不被旧值盖掉 |
 | `components.test.tsx` | 图标（没登录 / 取图 / 取不到换字母方块）、状态标签、按钮、占位页 |
 
 为了能测，把几段算法从页面里拎成了单独的函数（`zoneBarPosition`、`reorderRows`、`groupByDate`、
