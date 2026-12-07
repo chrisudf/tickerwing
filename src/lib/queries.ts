@@ -22,6 +22,7 @@ import {
   type Me,
   type Notify,
   type NotifyChanges,
+  type F13,
   type Offering,
   type PriceChart,
   type Quote,
@@ -51,6 +52,7 @@ const keys = {
   segments: (s: Session, ticker: string, freq: Freq) => [s.serverUrl, 'segments', ticker, freq] as const,
   insider: (s: Session, ticker: string) => [s.serverUrl, 'insider', ticker] as const,
   offering: (s: Session, ticker: string) => [s.serverUrl, 'offering', ticker] as const,
+  f13: (s: Session, ticker: string) => [s.serverUrl, 'f13', ticker] as const,
   chart: (s: Session, ticker: string, range: ChartRange) => [s.serverUrl, 'chart', ticker, range] as const,
   thisDevice: (s: Session) => [s.serverUrl, 'this-device'] as const,
   adminInvites: (s: Session) => [s.serverUrl, 'admin', 'invites'] as const,
@@ -293,6 +295,7 @@ export function useTogglePush() {
 const YEARS: Record<Freq, number> = { quarterly: 3, annual: 5 };
 // 财报一个季度才变一次，服务器自己也缓存 6 小时
 const FINANCIALS_STALE_MS = 60 * 60 * 1000;
+const F13_STALE_MS = 6 * 60 * 60 * 1000;
 
 /**
  * 外国发行人（年报 20-F）在 SEC 只有年度数据，按季度要会被拒（code = annual_only）。
@@ -350,6 +353,18 @@ export function useOffering(ticker: string, enabled: boolean) {
     queryFn: () => request<Offering>(s, `/offering/${encodeURIComponent(ticker)}`, { timeoutMs: SLOW_TIMEOUT_MS }),
     staleTime: FINANCIALS_STALE_MS,
     enabled,
+  });
+}
+
+/** 13F 大佬动向。服务器读批量跑好的文件，很快；一季才变一次，缓存久一点。
+ * 503 = 服务器还没有 13F 数据（没部署或还没跑过），不重试，卡片不显示。 */
+export function useF13(ticker: string) {
+  const s = useAuthed();
+  return useQuery({
+    queryKey: keys.f13(s, ticker),
+    queryFn: () => request<F13>(s, `/13f/${encodeURIComponent(ticker)}`),
+    staleTime: F13_STALE_MS,
+    retry: (count, e) => !(e instanceof ApiError && (e.status === 503 || e.status === 404)) && count < 2,
   });
 }
 

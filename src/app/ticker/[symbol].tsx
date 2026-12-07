@@ -10,6 +10,7 @@ import {
   type ScrollViewInstance,
 } from 'react-native';
 
+import { F13Card } from '@/components/f13-card';
 import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { PriceChartCard } from '@/components/price-chart';
 import { TickerIcon } from '@/components/ticker-icon';
@@ -138,6 +139,7 @@ export default function TickerScreen() {
             <EventsCard card={data} />
             <InsiderCard card={data} />
             <OfferingCard card={data} />
+            <F13Card ticker={ticker} />
             <VolumeCard card={data} />
           </ScrollView>
         </KeyboardAvoid>

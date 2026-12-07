@@ -366,6 +366,44 @@ export type Offering = {
   warning: string | null;
 };
 
+export type F13ActionKind = 'new' | 'add' | 'reduce' | 'sold' | 'hold';
+
+export type F13Action = {
+  manager: string;
+  firm: string;
+  action: F13ActionKind;
+  /** 股数变化百分比（已按拆股修正）；建仓为 null，清仓为 -100 */
+  pct: number | null;
+  /** 加减不到 5%，或仓位两季都不到组合 0.1%：列出来，但不进家数和结论 */
+  minor: boolean;
+  /** 占这家组合的百分比（清仓的是上一季的占比） */
+  weight: number | null;
+  /** 这笔动作占组合多少（排序用） */
+  impact: number;
+  shares: number;
+};
+
+/** 13F 大佬动向：跟踪的管理人上一季对这只票做了什么 */
+export type F13 = {
+  ticker: string;
+  /** 季末日期，如 2026-09-30 */
+  period: string;
+  prev_period: string;
+  next_deadline: string;
+  generated_at: string | null;
+  /** 跟踪多少家 / 本季可比多少家（交了本季和上季 13F-HR 的） */
+  tracked: number;
+  reported: number;
+  /** 本季末还持有的家数 */
+  holders: number;
+  counts: Record<F13ActionKind | 'minor', number>;
+  summary: string;
+  /** 拆股：factor = 两季之间的拆股比例；checked=false 是没查到，当没拆算 */
+  split: { factor: number | null; checked: boolean };
+  top: F13Action[];
+  actions: F13Action[];
+};
+
 export type Company = {
   ticker: string;
   name: string | null;
