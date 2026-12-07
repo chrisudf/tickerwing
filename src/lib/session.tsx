@@ -1,7 +1,8 @@
 import { createContext, use, useEffect, useState, type ReactNode } from 'react';
 
 import { ApiError, normalizeServerUrl, publicPost, request, type AuthResult, type Me, type Session } from '@/lib/api';
-import { disablePush } from '@/lib/device';
+import { disablePush, forgetPushToken } from '@/lib/device';
+import { serverUrlProblem } from '@/lib/server';
 import { clearSession, loadSession, saveSession } from '@/lib/storage';
 
 type SessionContextValue = {
@@ -52,7 +53,10 @@ export function parseSession(raw: string | null): Session | null {
   if (!raw) return null;
   try {
     const v = JSON.parse(raw);
-    return typeof v?.serverUrl === 'string' && typeof v?.token === 'string' ? v : null;
+    if (typeof v?.serverUrl !== 'string' || typeof v?.token !== 'string') return null;
+    const session: Session = { serverUrl: v.serverUrl, token: v.token };
+    if (typeof v.user === 'string' && v.user) session.user = v.user;
+    return session;
   } catch {
     return null;
   }
@@ -60,7 +64,8 @@ export function parseSession(raw: string | null): Session | null {
 
 function serverOrThrow(raw: string): string {
   const url = normalizeServerUrl(raw);
-  if (!url) throw new ApiError(0, '请填服务器地址');
+  const problem = serverUrlProblem(url);
+  if (problem) throw new ApiError(0, problem);
   return url;
 }
 
@@ -84,11 +89,32 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setSession(next);
   };
 
+  // 老版本存下来的登录信息里没有用户名：问一次服务器补上（本机缓存要按人分开）。
+  // 问不到就算了，下次启动再试；token 失效的话别的请求会回 401，走正常的退出
+  const serverUrl = session?.serverUrl;
+  const token = session?.token;
+  const needsUser = !!session && !session.user;
+  useEffect(() => {
+    if (!needsUser || !serverUrl || !token) return;
+    let alive = true;
+    request<Me>({ serverUrl, token }, '/me')
+      .then(async (me) => {
+        if (!alive) return;
+        const next: Session = { serverUrl, token, user: me.user.name };
+        await saveSession(JSON.stringify(next));
+        if (alive) setSession((cur) => (cur && cur.token === token && !cur.user ? next : cur));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [needsUser, serverUrl, token]);
+
   const signInWithPassword = async (serverUrl: string, username: string, password: string) => {
     const url = serverOrThrow(serverUrl);
     if (!username.trim() || !password) throw new ApiError(0, '请填用户名和密码');
     const result = await publicPost<AuthResult>(url, '/auth/login', { username: username.trim(), password });
-    await adopt({ serverUrl: url, token: result.token });
+    await adopt({ serverUrl: url, token: result.token, user: result.user.name });
   };
 
   const register = async (serverUrl: string, invite: string, username: string, password: string) => {
@@ -99,7 +125,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       username: username.trim(),
       password,
     });
-    await adopt({ serverUrl: url, token: result.token });
+    await adopt({ serverUrl: url, token: result.token, user: result.user.name });
   };
 
   const startSignup = async (
@@ -127,7 +153,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       email,
       code: code.trim(),
     });
-    await adopt({ serverUrl: url, token: result.token });
+    // 带上用户名：本机缓存马上按这个账号分开，不用等 /me 回来
+    await adopt({ serverUrl: url, token: result.token, user: result.user.name });
   };
 
   const resetPassword = async (serverUrl: string, username: string, code: string, password: string) => {
@@ -138,7 +165,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       code: code.trim(),
       password,
     });
-    await adopt({ serverUrl: url, token: result.token });
+    await adopt({ serverUrl: url, token: result.token, user: result.user.name });
   };
 
   const signInWithGoogle = async (serverUrl: string, idToken: string, invite?: string, username?: string) => {
@@ -150,7 +177,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       body.username = username.trim();
     }
     const result = await publicPost<AuthResult>(url, '/auth/google', body);
-    await adopt({ serverUrl: url, token: result.token });
+    await adopt({ serverUrl: url, token: result.token, user: result.user.name });
   };
 
   const forgotPassword = async (serverUrl: string, login: string) => {
@@ -165,12 +192,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const signInWithToken = async (serverUrl: string, token: string) => {
     const next: Session = { serverUrl: serverOrThrow(serverUrl), token: token.trim() };
     if (!next.token) throw new ApiError(0, '请填 token');
-    await request<Me>(next, '/me');
-    await adopt(next);
+    const me = await request<Me>(next, '/me');
+    await adopt({ ...next, user: me.user.name });
   };
 
   const forget = async () => {
     await clearSession();
+    // 推送的登记记录也清掉：正常退出时 disablePush 已经清过；删号走的是这里
+    await forgetPushToken();
     setSession(null);
   };
 

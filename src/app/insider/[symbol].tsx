@@ -4,6 +4,7 @@ import { FlatList, Linking, Pressable, RefreshControl, StyleSheet, View } from '
 
 import { Card, Placeholder, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing, type ThemeColor } from '@/constants/theme';
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { useTheme } from '@/hooks/use-theme';
 import type { Insider, InsiderKind, InsiderRow } from '@/lib/api';
 import { usd } from '@/lib/chart-theme';
@@ -40,7 +41,8 @@ export default function InsiderScreen() {
   const ticker = (symbol ?? '').toUpperCase();
   const theme = useTheme();
   const [filter, setFilter] = useState<Filter>('all');
-  const { data, error, isPending, isRefetching, refetch } = useInsider(ticker);
+  const { data, error, isPending, refetch } = useInsider(ticker);
+  const pull = usePullRefresh(refetch);
 
   return (
     <>
@@ -59,7 +61,7 @@ export default function InsiderScreen() {
           ListHeaderComponent={<Header data={data} filter={filter} onFilter={setFilter} />}
           ListEmptyComponent={<T color="textSecondary">这一类没有交易。</T>}
           refreshControl={
-            <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={theme.textSecondary} />
+            <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={theme.textSecondary} />
           }
         />
       )}

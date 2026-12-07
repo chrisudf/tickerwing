@@ -4,27 +4,45 @@ import { Pressable, ScrollView, StyleSheet, TextInput, View, type ScrollViewInst
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
+import { PasswordInput } from '@/components/password-input';
 import { Button, T } from '@/components/ui';
-import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
+import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { ApiError, fetchAuthConfig, normalizeServerUrl, type AuthConfig } from '@/lib/api';
 import { GoogleCancelled, googleAvailable, googleIdToken } from '@/lib/google';
+import { defaultServer, pinnedServer, serverUrlProblem } from '@/lib/server';
 import { useSession } from '@/lib/session';
 
 type Mode = 'password' | 'register' | 'token' | 'reset' | 'google' | 'verify';
 
-/** 顶上的三个切换按钮；忘记密码、Google 首次注册、填注册验证码不占按钮 */
-const MODES: { key: Exclude<Mode, 'reset' | 'google' | 'verify'>; label: string; submit: string; hint: string }[] = [
-  { key: 'password', label: '密码登录', submit: '登录', hint: '用注册时设的用户名和密码。' },
-  { key: 'register', label: '注册', submit: '注册并登录', hint: '需要一个邀请码，找服务器的管理员要。' },
-  { key: 'token', label: '用 token', submit: '登录', hint: 'token 在服务器上用命令行发，自己用最省事。' },
-];
-
-const RESET = {
-  key: 'reset' as const,
-  label: '重置密码',
-  submit: '设新密码并登录',
-  hint: '找管理员要一个重置码（15 分钟内有效），填上用户名、重置码和新密码。别的设备会全部退出登录。',
+/**
+ * 打开就是密码登录（加上 Google，服务器开了的话）。注册、用 token、重置密码都从下面的文字链接进，
+ * 各自带一个「返回登录」：被邀请来的人大多只用得到第一屏。
+ */
+const MODES: Record<Mode, { title: string; submit: string; hint: string }> = {
+  password: { title: '登录', submit: '登录', hint: '用注册时设的用户名和密码。' },
+  register: {
+    title: '注册',
+    submit: '注册并登录',
+    hint: '需要一个邀请码，找管理员要。用户名和密码自己设。',
+  },
+  token: {
+    title: '用 token 登录',
+    submit: '登录',
+    hint: 'token 是在服务器上用命令行发的，给自己架服务器的人用。',
+  },
+  reset: {
+    title: '重置密码',
+    submit: '设新密码并登录',
+    hint: '找管理员要一个重置码（15 分钟内有效），填上用户名、重置码和新密码。别的设备会全部退出登录。',
+  },
+  google: {
+    title: '注册',
+    submit: '注册并登录',
+    hint: '这个 Google 账号还没有注册过：填管理员给的邀请码，再起一个用户名。以后点「用 Google 登录」就能进来。',
+  },
+  // 注册要先验邮箱时的第二步：填邮件里的验证码
+  verify: { title: '注册', submit: '验证并登录', hint: '' },
 };
 
 /** 服务器能发邮件时，重置页的说明换成这个 */
@@ -38,22 +56,8 @@ const REGISTER_EMAIL = {
   hint: '需要一个邀请码（找服务器的管理员要）和一个邮箱：先发验证码到邮箱，填对了账号才建好。',
 };
 
-const VERIFY = {
-  key: 'verify' as const,
-  label: '验证邮箱',
-  submit: '验证并登录',
-  hint: '',
-};
-
 /** 两封注册验证码至少隔这么久（服务器也这么限） */
 const RESEND_SECONDS = 60;
-
-const GOOGLE = {
-  key: 'google' as const,
-  label: 'Google 注册',
-  submit: '注册并登录',
-  hint: '这个 Google 账号还没有注册过：填管理员给的邀请码，再起一个用户名。以后点「用 Google 登录」就能进来。',
-};
 
 export default function LoginScreen() {
   const theme = useTheme();
@@ -69,7 +73,10 @@ export default function LoginScreen() {
   } = useSession();
   const scrollRef = useRef<ScrollViewInstance>(null);
   const [mode, setMode] = useState<Mode>('password');
-  const [serverUrl, setServerUrl] = useState(process.env.EXPO_PUBLIC_API_URL ?? '');
+  // 正式包的服务器地址是写死的，不显示输入框（原因见 lib/server.ts）
+  const pinned = pinnedServer();
+  const [typedUrl, setTypedUrl] = useState(defaultServer());
+  const serverUrl = pinned ?? typedUrl;
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -89,15 +96,7 @@ export default function LoginScreen() {
   /** 首次 Google 登录要补邀请码时，先把拿到的 ID token 留着 */
   const [googleToken, setGoogleToken] = useState<string | null>(null);
   const signupEmail = !!config?.signup_email;
-  const base =
-    mode === 'reset'
-      ? RESET
-      : mode === 'google'
-        ? GOOGLE
-        : mode === 'verify'
-          ? VERIFY
-          : MODES.find((m) => m.key === mode)!;
-  const current = mode === 'register' && signupEmail ? { ...base, ...REGISTER_EMAIL } : base;
+  const current = mode === 'register' && signupEmail ? { ...MODES.register, ...REGISTER_EMAIL } : MODES[mode];
   const newPassword = mode === 'register' || mode === 'reset';
   const canGoogle = !!config?.google_client_id && googleAvailable();
   const switchTo = (m: Mode) => {
@@ -113,10 +112,11 @@ export default function LoginScreen() {
     return () => clearTimeout(t);
   }, [mode, resendIn]);
 
-  // 服务器开了哪些登录方式：地址改了等一下再问，问不到就当都没开
+  // 服务器开了哪些登录方式：地址改了等一下再问，问不到就当都没开。
+  // 不合规矩的地址（非本机的明文 http）连问都不问
   useEffect(() => {
     const url = normalizeServerUrl(serverUrl);
-    if (!url) return;
+    if (serverUrlProblem(url)) return;
     let alive = true;
     const t = setTimeout(() => {
       fetchAuthConfig(url)
@@ -232,16 +232,22 @@ export default function LoginScreen() {
   };
 
   const input = [styles.input, { color: theme.text, backgroundColor: theme.card, borderColor: theme.border }];
+  const labelled = (label: string, child: React.ReactNode) => (
+    <View style={styles.field}>
+      <T variant="small" color="textSecondary">
+        {label}
+      </T>
+      {child}
+    </View>
+  );
   const field = (
     label: string,
     value: string,
     onChange: (v: string) => void,
     extra: Partial<React.ComponentProps<typeof TextInput>> = {},
-  ) => (
-    <View style={styles.field}>
-      <T variant="small" color="textSecondary">
-        {label}
-      </T>
+  ) =>
+    labelled(
+      label,
       <KeyboardTextInput
         style={input}
         value={value}
@@ -251,8 +257,32 @@ export default function LoginScreen() {
         autoCorrect={false}
         accessibilityLabel={label}
         {...extra}
-      />
-    </View>
+      />,
+    );
+  /** 密码、token：默认遮住，右边可以点「显示」 */
+  const secret = (
+    label: string,
+    value: string,
+    onChange: (v: string) => void,
+    extra: Partial<React.ComponentProps<typeof TextInput>> = {},
+  ) =>
+    labelled(
+      label,
+      <PasswordInput
+        style={input}
+        value={value}
+        onChangeText={onChange}
+        placeholderTextColor={theme.textMuted}
+        accessibilityLabel={label}
+        {...extra}
+      />,
+    );
+  const link = (label: string, onPress: () => void) => (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} hitSlop={6}>
+      <T variant="small" color="accent">
+        {label}
+      </T>
+    </Pressable>
   );
 
   return (
@@ -269,41 +299,14 @@ export default function LoginScreen() {
               TickerWing
             </T>
           </View>
-          <T variant="display">
-            {mode === 'register' || mode === 'google' || mode === 'verify'
-              ? '注册'
-              : mode === 'reset'
-                ? '重置密码'
-                : '登录'}
-          </T>
-
-          {mode !== 'reset' && mode !== 'google' && mode !== 'verify' ? (
-            <View style={[styles.toggle, { backgroundColor: theme.backgroundElement }]}>
-              {MODES.map((m) => {
-                const selected = m.key === mode;
-                return (
-                  <Pressable
-                    key={m.key}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected }}
-                    accessibilityLabel={m.label}
-                    onPress={() => switchTo(m.key)}
-                    style={[styles.toggleItem, selected ? { backgroundColor: theme.card } : null]}>
-                    <T variant="small" color={selected ? 'text' : 'textSecondary'}>
-                      {m.label}
-                    </T>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ) : null}
+          <T variant="display">{current.title}</T>
           {current.hint ? (
             <T color="textSecondary">{mode === 'reset' && config?.mail ? RESET_MAIL_HINT : current.hint}</T>
           ) : null}
 
-          {mode !== 'verify'
-            ? field('服务器地址', serverUrl, setServerUrl, { placeholder: 'https://example.com', keyboardType: 'url' })
-            : null}
+          {pinned || mode === 'verify'
+            ? null
+            : field('服务器地址', typedUrl, setTypedUrl, { placeholder: 'https://example.com', keyboardType: 'url' })}
 
           {mode === 'register' || mode === 'google'
             ? field('邀请码', invite, setInvite, { placeholder: '管理员给的那一串' })
@@ -334,7 +337,7 @@ export default function LoginScreen() {
               })
             : null}
           {mode === 'reset' && config?.mail ? (
-            <Button title="发重置码到邮箱" kind="secondary" onPress={sendResetMail} busy={busy} />
+            <Button title="发重置码到邮箱" kind="secondary" onPress={sendResetMail} disabled={busy} />
           ) : null}
           {mode === 'reset'
             ? field('重置码', code, setCode, {
@@ -345,28 +348,22 @@ export default function LoginScreen() {
               })
             : null}
           {mode !== 'token' && mode !== 'google' && mode !== 'verify'
-            ? field(mode === 'reset' ? '新密码' : '密码', password, setPassword, {
+            ? secret(mode === 'reset' ? '新密码' : '密码', password, setPassword, {
                 placeholder: newPassword ? '至少 8 位' : undefined,
-                secureTextEntry: true,
                 autoComplete: newPassword ? 'new-password' : 'current-password',
                 textContentType: newPassword ? 'newPassword' : 'password',
                 onSubmitEditing: mode === 'password' ? submit : undefined,
               })
             : null}
           {newPassword
-            ? field('再输一次密码', confirm, setConfirm, {
-                secureTextEntry: true,
+            ? secret('再输一次密码', confirm, setConfirm, {
                 autoComplete: 'new-password',
                 textContentType: 'newPassword',
                 onSubmitEditing: submit,
               })
             : null}
           {mode === 'token'
-            ? field('Token', token, setToken, {
-                placeholder: '粘贴 token',
-                secureTextEntry: true,
-                onSubmitEditing: submit,
-              })
+            ? secret('Token', token, setToken, { placeholder: '粘贴 token', onSubmitEditing: submit })
             : null}
 
           {error ? <T color="down">{error}</T> : null}
@@ -382,32 +379,25 @@ export default function LoginScreen() {
             />
           ) : null}
           {canGoogle && (mode === 'password' || mode === 'register') ? (
-            <Button title="用 Google 登录" kind="secondary" onPress={google} busy={busy} />
+            <Button title="用 Google 登录" kind="secondary" onPress={google} disabled={busy} />
           ) : null}
-          {mode === 'password' || mode === 'register' ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="忘记密码" onPress={() => switchTo('reset')}>
-              <T variant="small" color="accent">
-                {config?.mail ? '忘记密码？用邮箱重置' : '忘记密码？找管理员要一个重置码'}
-              </T>
-            </Pressable>
-          ) : null}
-          {mode === 'reset' || mode === 'google' ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="返回登录" onPress={() => switchTo('password')}>
-              <T variant="small" color="accent">
-                返回登录
-              </T>
-            </Pressable>
-          ) : null}
-          {mode === 'verify' ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="返回修改注册信息"
-              onPress={() => switchTo('register')}>
-              <T variant="small" color="accent">
-                邮箱填错了？返回修改
-              </T>
-            </Pressable>
-          ) : null}
+
+          {mode === 'password' ? (
+            <View style={styles.links}>
+              {link(config?.mail ? '忘记密码？用邮箱重置' : '忘记密码？找管理员要一个重置码', () =>
+                switchTo('reset'),
+              )}
+              {link('有邀请码？注册', () => switchTo('register'))}
+              {link('用 token 登录', () => switchTo('token'))}
+            </View>
+          ) : mode === 'verify' ? (
+            <View style={styles.links}>
+              {link('邮箱填错了？返回修改', () => switchTo('register'))}
+              {link('返回登录', () => switchTo('password'))}
+            </View>
+          ) : (
+            <View style={styles.links}>{link('返回登录', () => switchTo('password'))}</View>
+          )}
         </ScrollView>
       </KeyboardAvoid>
     </SafeAreaView>
@@ -428,9 +418,8 @@ const styles = StyleSheet.create({
     maxWidth: MaxContentWidth,
     alignSelf: 'center',
   },
-  toggle: { flexDirection: 'row', alignSelf: 'flex-start', borderRadius: Radius.pill, padding: 3 },
-  toggleItem: { paddingVertical: 6, paddingHorizontal: Spacing.three, borderRadius: Radius.pill },
   field: { gap: Spacing.one },
+  links: { gap: Spacing.three, alignItems: 'flex-start', marginTop: Spacing.one },
   input: {
     minHeight: 44,
     borderWidth: StyleSheet.hairlineWidth,

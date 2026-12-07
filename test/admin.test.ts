@@ -1,15 +1,19 @@
 import { describe, expect, test } from '@jest/globals';
 
 import {
+  adminError,
+  adminErrorLine,
   ago,
   canSwitchPermanence,
   groupCode,
   inviteMessage,
   inviteState,
+  needsReauth,
   resetMessage,
   serverSupportsPermanent,
+  sessionLine,
 } from '@/lib/admin';
-import type { AdminInvite } from '@/lib/api';
+import { ApiError, type AdminInvite } from '@/lib/api';
 
 const NOW = 1_800_000_000;
 const inv = (over: Partial<AdminInvite> = {}): AdminInvite => ({
@@ -76,9 +80,52 @@ describe('管理页', () => {
     const p = inviteMessage('Xy_9-abc', 'https://example.com', 30, true);
     expect(p).toContain('长期有效');
     expect(p).not.toContain('30 天');
+    // 服务器地址写死的包：对方不用填地址，话里也不提
+    const pinned = inviteMessage('Xy_9-abc', null, 30);
+    expect(pinned).toContain('Xy_9-abc');
+    expect(pinned).not.toContain('服务器地址');
     const r = resetMessage('ABCD2345', 'mom', 15);
     expect(r).toContain('ABCD-2345');
     expect(r).toContain('用户名填 mom');
     expect(r).toContain('15 分钟');
+  });
+});
+
+describe('登录设备和确认身份', () => {
+  test('一台设备的说明：哪天登录、最近什么时候用过', () => {
+    const s = { id: 'abcdefabcdef', created: NOW - 5 * 86400, last_used: NOW - 3 * 3600, current: false };
+    expect(sessionLine(s, NOW)).toMatch(/^\d\d-\d\d 登录 · 最近使用 3 小时前$/);
+    expect(sessionLine({ ...s, last_used: null }, NOW)).toMatch(/登录 · 还没用过$/);
+  });
+
+  test('只有管理操作的 403 reauth_required 才弹确认身份；别的错不弹', () => {
+    expect(needsReauth(new ApiError(403, '先确认是你本人', 'reauth_required'))).toBe(true);
+    // 换绑没带密码是 400：各自的表单自己处理
+    expect(needsReauth(new ApiError(400, '要带密码', 'reauth_required'))).toBe(false);
+    expect(needsReauth(new ApiError(403, '只有管理员能用'))).toBe(false);
+    expect(needsReauth(new Error('没网'))).toBe(false);
+  });
+
+  test('要确认身份的操作：那一行下面只指到页面顶上的卡片，别的错照服务器说的写', () => {
+    expect(adminError(new ApiError(403, '把 app 更新到最新版', 'reauth_required'))).toBe(
+      '先在这一页最上面确认是你本人，再点一次。',
+    );
+    expect(adminError(new ApiError(400, '不能停用管理员'))).toBe('不能停用管理员');
+    expect(adminError(null)).toBe('没成功，再试一次');
+  });
+
+  test('那句「先确认」只在卡片开着时留着：确认完改成再点一次，之后撤掉', () => {
+    const blocked = new ApiError(403, '先确认是你本人', 'reauth_required');
+    expect(adminErrorLine(blocked, 'needed')).toEqual({
+      text: '先在这一页最上面确认是你本人，再点一次。',
+      tone: 'error',
+    });
+    expect(adminErrorLine(blocked, 'done')).toEqual({ text: '确认好了，再点一次。', tone: 'hint' });
+    expect(adminErrorLine(blocked, null)).toBeNull();
+    // 别的错不管确认到哪一步都照常写
+    const other = new ApiError(400, '不能停用管理员');
+    for (const step of ['needed', 'done', null] as const)
+      expect(adminErrorLine(other, step)).toEqual({ text: '不能停用管理员', tone: 'error' });
+    expect(adminErrorLine(null, 'needed')).toBeNull();
   });
 });

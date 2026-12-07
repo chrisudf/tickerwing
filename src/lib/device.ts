@@ -40,6 +40,14 @@ export async function disablePush(session: Session): Promise<Notify | null> {
 }
 
 /**
+ * 只清本机的登记记录，不通知服务器。删号以后用：服务器上的设备已经跟着账号删了，本机这条
+ * 不清的话，下一个在这台手机上登录的账号会被 syncPush 悄悄登记上推送（他没点过「开启通知」）。
+ */
+export async function forgetPushToken(): Promise<void> {
+  await AsyncStorage.removeItem(KEY).catch(() => {});
+}
+
+/**
  * 启动时悄悄对一次账：之前开过通知、权限还在，就重新登记一遍。
  * 系统偶尔会换 token，重新登记是幂等的。不弹权限框，任何失败都不打扰用户。
  */

@@ -1,0 +1,17 @@
+# 工作流里的 Action 都钉在 commit 上（tag 能被上游改写，打包 job 里有签名密钥）。
+# 钉死以后要有人负责升级：Dependabot 每周看一次，有新版本就开 PR，PR 里同时改 commit 和后面的版本注释。
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+  # npm 依赖的版本跟着 Expo SDK 走（npx expo install --fix），不让 Dependabot 开例行升级的 PR；
+  # 上限设 0 以后它只在有安全公告时开 PR
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0

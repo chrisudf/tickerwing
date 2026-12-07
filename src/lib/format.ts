@@ -64,9 +64,10 @@ export function shortDate(iso: string | null | undefined): string {
   return iso && iso.length >= 10 ? iso.slice(5, 10) : DASH;
 }
 
+/** 涨跌的颜色。rise / fall 跟着设置里的「涨跌颜色」走（绿涨红跌或红涨绿跌） */
 export function changeColor(v: number | null | undefined): ThemeColor {
   if (v == null || v === 0) return 'textSecondary';
-  return v > 0 ? 'up' : 'down';
+  return v > 0 ? 'rise' : 'fall';
 }
 
 export function stateColor(state: StateCode | null): ThemeColor {
@@ -90,6 +91,21 @@ export function scanLine(scan: ScanMeta | null | undefined): string {
   const mode = scan.mode === 'close' ? '尾盘扫描' : scan.mode === 'open' ? '开盘扫描' : '扫描';
   const t = scan.generated_et;
   return `${mode} ${t.slice(5, 10)} ${t.slice(11, 16)} ET${scan.manual ? ' · 手动' : ''}`;
+}
+
+/**
+ * 用户手打的数字。小数点是逗号的地区，数字键盘上只有逗号、没有点（12,5）：只有一个逗号、又没有点时
+ * 当小数点。别的逗号只能是规整的千分位（1,234.5、1,234,567，粘贴进来的），否则不认。不是数返回 NaN。
+ */
+export function parseDecimal(raw: string): number {
+  let s = raw.trim().replace(/\s/g, '');
+  const commas = (s.match(/,/g) ?? []).length;
+  if (commas === 1 && !s.includes('.')) s = s.replace(',', '.');
+  else if (commas > 0) {
+    if (!/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(s)) return NaN;
+    s = s.replace(/,/g, '');
+  }
+  return /^(\d+\.?\d*|\.\d+)$/.test(s) ? Number(s) : NaN;
 }
 
 /** 输入框里的代码：大写、去空格。合法性由服务器判定。 */

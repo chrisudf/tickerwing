@@ -45,8 +45,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      # 可选：仓库 Settings → Variables 里设 EXPO_PUBLIC_API_URL，登录页的服务器地址会预填
+      # 仓库 Settings → Variables 里设 EXPO_PUBLIC_API_URL（https://…）：正式包的服务器地址就写死成它，
+      # 登录页不显示输入框（原因见 README「服务器地址：正式包里写死」）。没设的话登录页让用户自己填
       EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL }}
+      EXPO_PUBLIC_ALLOW_CUSTOM_SERVER: ${{ vars.EXPO_PUBLIC_ALLOW_CUSTOM_SERVER }}
       # 只有可信的代码才拿得到签名密钥：推 build-* tag，或在 main 上手动 Run workflow。
       # 别的分支手动跑、PR 构建都照旧用 debug 密钥（那些代码会在这个 job 里执行，可能把密钥带走）
       # main 上的推送只写缓存
@@ -63,25 +65,25 @@ jobs:
       CCACHE_COMPILERCHECK: content
       SIGN: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/build-')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: 17
 
       # 只有 main 上的 push（暖缓存）写 Gradle 缓存；手动构建即使在 main 上也只读
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           cache-read-only: ${{ env.WARM_ONLY != 'true' }}
 
       # 保存时 key 末尾带时间戳，恢复时按 key 前缀找最新的一份（GitHub 缓存的前缀匹配）
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: hendrikmuhs/ccache-action@c8eb9d11a6190c4bad1cf7dbe822b648672895ae # v1.2
         with:
           key: android-${{ hashFiles('package-lock.json') }}
           max-size: 2G
@@ -109,6 +111,16 @@ jobs:
             echo "::error::仓库 Secrets 里没有 GOOGLE_SERVICES_JSON_BASE64，安卓推送配置不全，不能出包"
             exit 1
           fi
+
+      # 正式签名的包应该只连一个写死的服务器；没设变量时不拦（自己架服务器的人可能就是要让用户填），只提醒
+      - name: Check pinned server
+        if: env.SIGN == 'true'
+        run: |
+          case "$EXPO_PUBLIC_API_URL" in
+            https://*) echo "服务器地址写死为 $EXPO_PUBLIC_API_URL" ;;
+            "") echo "::warning::没设 EXPO_PUBLIC_API_URL：这个包的登录页会让用户自己填服务器地址" ;;
+            *) echo "::warning::EXPO_PUBLIC_API_URL 不是 https:// 开头，不会被写死，登录页会让用户自己填" ;;
+          esac
 
       # android/ 不进仓库，每次由 app.json 生成
       - name: Expo prebuild
@@ -181,7 +193,7 @@ jobs:
           mv android/app/build/outputs/apk/release/app-release.apk "$name"
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: env.WARM_ONLY != 'true'
         with:
           name: apk
@@ -197,7 +209,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: apk
       - name: GitHub Release

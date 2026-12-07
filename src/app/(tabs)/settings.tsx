@@ -12,16 +12,22 @@ import {
 } from 'react-native';
 
 import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
+import { PasswordInput } from '@/components/password-input';
 import { TabScreen, useTabScreenPadding } from '@/components/screen';
 import { TimeField } from '@/components/time-field';
 import { Button, Card, Divider, SectionTitle, T } from '@/components/ui';
-import { Spacing } from '@/constants/theme';
+import { Spacing, type ColorConvention } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { sessionLine } from '@/lib/admin';
 import type { NotifyPrefs, Quiet, User } from '@/lib/api';
+import { setColorConvention, useColorConvention } from '@/lib/color-convention';
+import { confirm } from '@/lib/confirm';
 import { scanLine } from '@/lib/format';
 import { GoogleCancelled, googleAvailable, googleIdToken } from '@/lib/google';
 import { pushAvailability } from '@/lib/push';
 import {
+  type Proof,
+  useAlerts,
   useAuthConfig,
   useChangePassword,
   useDeleteAccount,
@@ -29,8 +35,11 @@ import {
   useMe,
   useNotify,
   useRemoveEmail,
+  useRevokeOtherSessions,
+  useRevokeSession,
   useSaveNotifyPrefs,
   useSendEmailCode,
+  useSessions,
   useThisDeviceRegistered,
   useTogglePush,
   useUnlinkGoogle,
@@ -70,6 +79,8 @@ export default function SettingsScreen() {
           </Card>
 
           {me.data ? <LoginMethods user={me.data.user} /> : null}
+
+          <SessionsCard />
 
           {me.data?.user.is_owner ? (
             <Card>
@@ -112,6 +123,8 @@ export default function SettingsScreen() {
 
           <NotifyCard />
 
+          <DisplayCard />
+
           <Card>
             <SectionTitle>关于</SectionTitle>
             <View style={styles.brand}>
@@ -137,7 +150,19 @@ export default function SettingsScreen() {
           </Card>
 
           <View style={styles.signOut}>
-            <Button title="退出登录" kind="danger" onPress={signOut} />
+            <Button
+              title="退出登录"
+              kind="danger"
+              onPress={async () => {
+                const ok = await confirm({
+                  title: '退出登录？',
+                  message: '这台设备不再收到通知；再进来要重新输密码。',
+                  confirm: '退出',
+                  destructive: true,
+                });
+                if (ok) void signOut();
+              }}
+            />
           </View>
         </ScrollView>
       </KeyboardAvoid>
@@ -205,15 +230,12 @@ function AccountActions({ user }: { user: User }) {
     onChange: (v: string) => void,
     isNew = false,
   ) => (
-    <KeyboardTextInput
+    <PasswordInput
       style={input}
       value={value}
       onChangeText={onChange}
       placeholder={label}
       placeholderTextColor={theme.textMuted}
-      secureTextEntry
-      autoCapitalize="none"
-      autoCorrect={false}
       autoComplete={isNew ? 'new-password' : 'current-password'}
       textContentType={isNew ? 'newPassword' : 'password'}
       accessibilityLabel={label}
@@ -305,7 +327,96 @@ function AccountActions({ user }: { user: User }) {
   );
 }
 
-/** 登录方式：绑定 Google（一点就登录）、绑定邮箱（忘了密码发重置码到这里） */
+/**
+ * 登录设备：这个账号现在在哪些设备上登录着。服务器不知道设备型号，只有登录时间和最近使用时间，
+ * 靠这两个时间认。可以让某一台退出，或者除了这台全部退出（手机丢了、在别人的设备上登过）。
+ * 老服务器没有这个接口，整块不显示。
+ */
+function SessionsCard() {
+  const sessions = useSessions();
+  const revoke = useRevokeSession();
+  const revokeOthers = useRevokeOtherSessions();
+  const [done, setDone] = useState<string | null>(null);
+  if (!sessions.data) return null;
+  const list = sessions.data.sessions;
+  const others = list.filter((x) => !x.current).length;
+  // 「几小时前」按这份列表取回来的时刻算（每次进设置页都会重新取）
+  const nowSec = sessions.dataUpdatedAt / 1000;
+
+  return (
+    <Card>
+      <SectionTitle>登录设备</SectionTitle>
+      {list.map((x, i) => (
+        <View key={x.id}>
+          {i > 0 ? <Divider /> : null}
+          <View style={styles.methodRow}>
+            <View style={styles.switchText}>
+              <T>{x.current ? '这台设备' : '别的设备'}</T>
+              <T variant="small" color="textSecondary">
+                {sessionLine(x, nowSec)}
+              </T>
+            </View>
+            {x.current ? null : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`让 ${sessionLine(x, nowSec)} 的设备退出`}
+                hitSlop={8}
+                disabled={revoke.isPending}
+                onPress={async () => {
+                  setDone(null);
+                  const ok = await confirm({
+                    title: '让这台设备退出？',
+                    message: `${sessionLine(x, nowSec)}。退出后它要重新登录，也不再收到通知。`,
+                    confirm: '退出',
+                    destructive: true,
+                  });
+                  if (ok) revoke.mutate(x.id);
+                }}>
+                <T color="down">退出</T>
+              </Pressable>
+            )}
+          </View>
+        </View>
+      ))}
+      {revoke.error ? <T color="down">{revoke.error.message}</T> : null}
+      {revokeOthers.error ? <T color="down">{revokeOthers.error.message}</T> : null}
+      {done ? <T color="textSecondary">{done}</T> : null}
+      {others > 0 ? (
+        <Button
+          title="退出其他所有设备"
+          kind="secondary"
+          busy={revokeOthers.isPending}
+          onPress={async () => {
+            setDone(null);
+            const ok = await confirm({
+              title: '退出其他所有设备？',
+              message: `除了这台，另外 ${others} 台都要重新登录。`,
+              confirm: '全部退出',
+              destructive: true,
+            });
+            if (ok)
+              revokeOthers.mutate(undefined, {
+                onSuccess: (r) => setDone(`已让 ${r.revoked} 台设备退出登录。`),
+              });
+          }}
+        />
+      ) : null}
+      <T variant="small" color="textMuted">
+        每登录一次算一台。认不出来的、已经不用的，让它退出；怀疑密码被别人知道了，先改密码。
+      </T>
+    </Card>
+  );
+}
+
+type MethodStep = 'bind-google' | 'unbind-google' | 'bind-email' | 'unbind-email';
+
+/**
+ * 登录方式：绑定 Google（一点就登录）、绑定邮箱（忘了密码发重置码到这里）。
+ *
+ * 这四个动作（绑 / 解绑 × Google / 邮箱）改了以后就多了或少了一条进门的路，所以都要再确认
+ * 一次是本人，和改密码、删号一样：有密码的输密码；没密码、绑了 Google 的重新点一次 Google；
+ * 两样都没有的账号（服务器上用命令行建的）服务器不设这道关，解绑前只弹一次确认框。
+ */
 function LoginMethods({ user }: { user: User }) {
   const theme = useTheme();
   const config = useAuthConfig();
@@ -314,8 +425,9 @@ function LoginMethods({ user }: { user: User }) {
   const sendCode = useSendEmailCode();
   const verifyEmail = useVerifyEmail();
   const removeEmail = useRemoveEmail();
+  const [step, setStep] = useState<MethodStep | null>(null);
   const [googleError, setGoogleError] = useState<string | null>(null);
-  const [emailOpen, setEmailOpen] = useState(false);
+  const [password, setPassword] = useState('');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   // 从自选页的「绑定邮箱」提醒点过来（?bind=email）：直接展开填邮箱的地方。用完把参数清掉，
@@ -326,7 +438,7 @@ function LoginMethods({ user }: { user: User }) {
   const [seenBind, setSeenBind] = useState<string | undefined>(undefined);
   if (bind !== seenBind) {
     setSeenBind(bind);
-    if (bind === 'email') setEmailOpen(true);
+    if (bind === 'email') setStep('bind-email');
   }
   useEffect(() => {
     if (bind === 'email') router.setParams({ bind: undefined });
@@ -338,22 +450,104 @@ function LoginMethods({ user }: { user: User }) {
   const mail = config.data.mail;
   if (!googleOK && !user.google && !mail && !user.email) return null;
 
-  const bindGoogle = async () => {
+  const hasPassword = user.has_password;
+  // 没密码、绑了 Google：靠重新点一次 Google 确认身份
+  const viaGoogle = !hasPassword && !!user.google;
+
+  const reset = () => {
     setGoogleError(null);
+    setPassword('');
+    setCode('');
+    linkGoogle.reset();
+    unlinkGoogle.reset();
+    sendCode.reset();
+    verifyEmail.reset();
+    removeEmail.reset();
+  };
+  const close = () => {
+    reset();
+    setStep(null);
+  };
+  /** 弹 Google 选账号拿 ID token；取消了回 null，什么都不做 */
+  const google = async (): Promise<string | null> => {
+    setGoogleError(null);
+    if (!googleOK) {
+      setGoogleError('这个版本的 app 用不了 Google 确认，要换新版 app。');
+      return null;
+    }
     try {
-      linkGoogle.mutate(await googleIdToken(webClientId!));
+      return await googleIdToken(webClientId!);
     } catch (e) {
       if (!(e instanceof GoogleCancelled))
-        setGoogleError(e instanceof Error ? e.message : 'Google 绑定失败');
+        setGoogleError(e instanceof Error ? e.message : 'Google 确认失败');
+      return null;
     }
   };
+  /** 这次操作带的凭据。没密码的人先弹 Google；取消了回 null */
+  const proof = async (): Promise<Proof | null> => {
+    if (hasPassword) return { password };
+    if (!viaGoogle) return {};
+    const idToken = await google();
+    return idToken ? { id_token: idToken } : null;
+  };
+
+  const start = async (next: MethodStep) => {
+    reset();
+    if (step === next) return setStep(null);
+    // 有密码的：展开一块输密码的表单。绑邮箱还要填地址，谁都要展开
+    if (hasPassword || next === 'bind-email') return setStep(next);
+    setStep(null);
+    if (next === 'bind-google') {
+      // 到这里的是两样都没有的账号：不用再确认，直接选要绑的 Google 账号
+      const idToken = await google();
+      if (idToken) linkGoogle.mutate({ idToken });
+      return;
+    }
+    // 没密码的人解绑邮箱：先问一句，再用 Google 确认（解绑 Google 要先有密码，走不到这里）
+    const ok = await confirm({
+      title: '解绑邮箱？',
+      message: '解绑后忘了密码就不能自己发重置码了。',
+      confirm: '解绑',
+      destructive: true,
+    });
+    if (!ok) return;
+    const p = await proof();
+    if (p) removeEmail.mutate(p);
+  };
+
+  const sendEmailCode = async () => {
+    const p = await proof();
+    if (p) sendCode.mutate({ email: email.trim(), ...p });
+  };
+
   const input = [
     styles.textInput,
     { color: theme.text, backgroundColor: theme.background, borderColor: theme.border },
   ];
-  const googleErr = googleError ?? linkGoogle.error?.message ?? unlinkGoogle.error?.message;
-  const emailErr =
-    sendCode.error?.message ?? verifyEmail.error?.message ?? removeEmail.error?.message;
+  const passwordField = hasPassword ? (
+    <PasswordInput
+      style={input}
+      value={password}
+      onChangeText={setPassword}
+      placeholder="输入密码确认是你本人"
+      placeholderTextColor={theme.textMuted}
+      autoComplete="current-password"
+      textContentType="password"
+      accessibilityLabel="密码"
+    />
+  ) : null;
+  const cancel = (
+    <Pressable accessibilityRole="button" accessibilityLabel="取消" onPress={close} hitSlop={8} style={styles.link}>
+      <T color="textSecondary">取消</T>
+    </Pressable>
+  );
+  const error =
+    googleError ??
+    linkGoogle.error?.message ??
+    unlinkGoogle.error?.message ??
+    sendCode.error?.message ??
+    verifyEmail.error?.message ??
+    removeEmail.error?.message;
 
   return (
     <Card>
@@ -363,7 +557,7 @@ function LoginMethods({ user }: { user: User }) {
           <View style={styles.methodLine}>
             <Line label="Google" value={user.google ?? '未绑定'} />
           </View>
-          {user.google && !user.has_password ? (
+          {user.google && !hasPassword ? (
             // 没密码的人解绑了就登录不了（服务器也会拒）：先设密码
             <T variant="small" color="textMuted">
               先设密码才能解绑
@@ -372,7 +566,7 @@ function LoginMethods({ user }: { user: User }) {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="解绑 Google"
-              onPress={() => unlinkGoogle.mutate()}
+              onPress={() => void start('unbind-google')}
               hitSlop={8}>
               <T color="textSecondary">解绑</T>
             </Pressable>
@@ -380,14 +574,47 @@ function LoginMethods({ user }: { user: User }) {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="绑定 Google"
-              onPress={bindGoogle}
+              onPress={() => void start('bind-google')}
               hitSlop={8}>
               <T color="accent">绑定</T>
             </Pressable>
           )}
         </View>
       ) : null}
-      {googleErr ? <T color="down">{googleErr}</T> : null}
+      {step === 'bind-google' ? (
+        <View style={styles.form}>
+          <T variant="small" color="textMuted">
+            绑上以后，用那个 Google 账号点一下就能登录这个账号，所以先输一次密码。
+          </T>
+          {passwordField}
+          <Button
+            title="选 Google 账号并绑定"
+            busy={linkGoogle.isPending}
+            disabled={!password}
+            onPress={async () => {
+              const idToken = await google();
+              if (idToken) linkGoogle.mutate({ idToken, password }, { onSuccess: close });
+            }}
+          />
+          {cancel}
+        </View>
+      ) : null}
+      {step === 'unbind-google' ? (
+        <View style={styles.form}>
+          <T variant="small" color="textMuted">
+            解绑后不能再用这个 Google 账号登录，只能用用户名和密码。
+          </T>
+          {passwordField}
+          <Button
+            title="解绑 Google"
+            kind="danger"
+            busy={unlinkGoogle.isPending}
+            disabled={!password}
+            onPress={() => unlinkGoogle.mutate({ password }, { onSuccess: close })}
+          />
+          {cancel}
+        </View>
+      ) : null}
       {mail || user.email ? (
         <>
           <Divider />
@@ -399,7 +626,7 @@ function LoginMethods({ user }: { user: User }) {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="解绑邮箱"
-                onPress={() => removeEmail.mutate()}
+                onPress={() => void start('unbind-email')}
                 hitSlop={8}>
                 <T color="textSecondary">解绑</T>
               </Pressable>
@@ -407,12 +634,7 @@ function LoginMethods({ user }: { user: User }) {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="绑定邮箱"
-                onPress={() => {
-                  setEmailOpen(!emailOpen);
-                  sendCode.reset();
-                  verifyEmail.reset();
-                  setCode('');
-                }}
+                onPress={() => void start('bind-email')}
                 hitSlop={8}>
                 <T color="accent">绑定</T>
               </Pressable>
@@ -420,7 +642,23 @@ function LoginMethods({ user }: { user: User }) {
           </View>
         </>
       ) : null}
-      {emailOpen && !user.email ? (
+      {step === 'unbind-email' ? (
+        <View style={styles.form}>
+          <T variant="small" color="textMuted">
+            解绑后忘了密码就不能自己发重置码了。
+          </T>
+          {passwordField}
+          <Button
+            title="解绑邮箱"
+            kind="danger"
+            busy={removeEmail.isPending}
+            disabled={!password}
+            onPress={() => removeEmail.mutate({ password }, { onSuccess: close })}
+          />
+          {cancel}
+        </View>
+      ) : null}
+      {step === 'bind-email' && !user.email ? (
         <View style={styles.form}>
           <KeyboardTextInput
             style={input}
@@ -435,12 +673,18 @@ function LoginMethods({ user }: { user: User }) {
             textContentType="emailAddress"
             accessibilityLabel="邮箱地址"
           />
+          {passwordField}
+          {viaGoogle ? (
+            <T variant="small" color="textMuted">
+              你还没有密码：发验证码之前会让你用 Google 确认一次是本人。
+            </T>
+          ) : null}
           <Button
             title={sendCode.data ? '重新发送验证码' : '发送验证码'}
             kind="secondary"
             busy={sendCode.isPending}
-            disabled={!email.includes('@')}
-            onPress={() => sendCode.mutate(email.trim())}
+            disabled={!email.includes('@') || (hasPassword && !password)}
+            onPress={() => void sendEmailCode()}
           />
           {sendCode.data ? (
             <>
@@ -462,15 +706,14 @@ function LoginMethods({ user }: { user: User }) {
                 title="确认绑定"
                 busy={verifyEmail.isPending}
                 disabled={code.trim().length < 6}
-                onPress={() =>
-                  verifyEmail.mutate(code.trim(), { onSuccess: () => setEmailOpen(false) })
-                }
+                onPress={() => verifyEmail.mutate(code.trim(), { onSuccess: close })}
               />
             </>
           ) : null}
+          {cancel}
         </View>
       ) : null}
-      {emailErr ? <T color="down">{emailErr}</T> : null}
+      {error ? <T color="down">{error}</T> : null}
       <T variant="small" color="textMuted">
         {
           '绑了 Google 以后，登录页点「用 Google 登录」就能进来；绑了邮箱，忘了密码可以自己发重置码。'
@@ -489,6 +732,12 @@ const CATEGORIES: { key: keyof NotifyPrefs; label: string; hint: string }[] = [
   { key: 'filing', label: '申报', hint: '近 7 天 8-K 里要紧的' },
   { key: 'insider', label: '内部人买入', hint: '买入的笔数或人数有变化' },
   { key: 'calendar', label: '财报和除息', hint: '提前两天提醒' },
+  // 老服务器的设置里没有这一项，那时不显示（见下面的 filter）
+  {
+    key: 'zone_live',
+    label: '盘中进出价值区',
+    hint: '按实时价：进入价值区、跌破下沿时马上提醒，不等扫描',
+  },
 ];
 
 function NotifyCard() {
@@ -497,6 +746,7 @@ function NotifyCard() {
   const registered = useThisDeviceRegistered();
   const savePrefs = useSaveNotifyPrefs();
   const toggle = useTogglePush();
+  const alerts = useAlerts();
   const available = pushAvailability();
   const on = registered.data === true;
   // 下面的开关对账号的所有设备生效：这台收不到、又没有别的设备登记过，或者服务器没开推送，
@@ -540,12 +790,15 @@ function NotifyCard() {
               notify.data ? `（已登记 ${notify.data.devices} 台）` : ''
             }。`}
       </T>
-      {CATEGORIES.map((c) => (
+      {CATEGORIES.filter((c) => c.key !== 'zone_live' || notify.data?.prefs.zone_live !== undefined).map((c) => (
         <View key={c.key} style={styles.switchRow}>
           <View style={styles.switchText}>
             <T>{c.label}</T>
             <T variant="small" color="textMuted">
               {c.hint}
+              {c.key === 'zone_live' && notify.data?.alerts_enabled === false
+                ? '。服务器还没开盘中提醒，开了也不会推'
+                : ''}
             </T>
           </View>
           <Switch
@@ -557,6 +810,12 @@ function NotifyCard() {
           />
         </View>
       ))}
+
+      {alerts.data?.alerts.length ? (
+        <T variant="small" color="textMuted">
+          {`另外设了 ${alerts.data.alerts.length} 个价格提醒（${[...new Set(alerts.data.alerts.map((a) => a.ticker))].join('、')}），在各自的个股页里改。价格提醒不受上面几个开关影响。`}
+        </T>
+      ) : null}
 
       <Divider />
       <QuietHours
@@ -658,6 +917,55 @@ function QuietHours({
   );
 }
 
+const CONVENTIONS: { key: ColorConvention; label: string }[] = [
+  { key: 'green-up', label: '绿涨红跌' },
+  { key: 'red-up', label: '红涨绿跌' },
+];
+
+/** 显示偏好。只存在这台手机上。 */
+function DisplayCard() {
+  const theme = useTheme();
+  const convention = useColorConvention();
+  return (
+    <Card>
+      <SectionTitle>显示</SectionTitle>
+      <View style={styles.displayRow}>
+        <T>涨跌颜色</T>
+        <View style={[styles.segment, { backgroundColor: theme.backgroundElement }]}>
+          {CONVENTIONS.map((c) => {
+            const on = c.key === convention;
+            return (
+              <Pressable
+                key={c.key}
+                accessibilityRole="button"
+                accessibilityState={{ selected: on }}
+                accessibilityLabel={`涨跌颜色：${c.label}`}
+                onPress={() => setColorConvention(c.key)}
+                hitSlop={4}
+                style={[styles.segmentItem, on && { backgroundColor: theme.background }]}>
+                <T variant="small" color={on ? 'text' : 'textMuted'}>
+                  {c.label}
+                </T>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+      <T variant="small" color="textMuted">
+        现在是{' '}
+        <T variant="small" color="rise">
+          +1.23%
+        </T>
+        {' / '}
+        <T variant="small" color="fall">
+          −1.23%
+        </T>
+        。只改涨跌幅的颜色；状态标签、报错和危险按钮的红色不变。只存在这台手机上。
+      </T>
+    </Card>
+  );
+}
+
 function Line({ label, value }: { label: string; value: string }) {
   return (
     <View style={styles.line}>
@@ -698,4 +1006,7 @@ const styles = StyleSheet.create({
   brandLogo: { width: 44, height: 44 },
   timeSave: { flex: 1, alignItems: 'flex-end' },
   signOut: { marginTop: Spacing.two },
+  displayRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.three },
+  segment: { flexDirection: 'row', borderRadius: 999, padding: 2 },
+  segmentItem: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
 });

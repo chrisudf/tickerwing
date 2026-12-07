@@ -68,3 +68,40 @@ export function usableQuotes(
   const moving = Object.values(data.quotes).some((q) => q && q.market !== 'closed');
   return moving ? undefined : data.quotes;
 }
+
+/**
+ * 两份行在自选页上画出来一不一样。每来一次报价整张表都会重新算一遍 withQuote（全是新对象），
+ * 但通常只有几只票的价变了：列表的行用这个比，没变的不重画。只比页面上用到的字段。
+ */
+export function sameLiveRow(a: LiveRow, b: LiveRow): boolean {
+  return (
+    a.ticker === b.ticker &&
+    a.name === b.name &&
+    a.close === b.close &&
+    a.change_pct === b.change_pct &&
+    a.state === b.state &&
+    a.state_label === b.state_label &&
+    a.below_floor === b.below_floor &&
+    a.earnings === b.earnings &&
+    a.in_scan === b.in_scan &&
+    a.error === b.error &&
+    a.pe_pending === b.pe_pending &&
+    a.zone?.lo === b.zone?.lo &&
+    a.zone?.hi === b.zone?.hi &&
+    a.zone?.source === b.zone?.source &&
+    a.zone_pos?.where === b.zone_pos?.where &&
+    a.zone_pos?.label === b.zone_pos?.label &&
+    a.zone_pos?.pct === b.zone_pos?.pct &&
+    a.pe?.ntm_pe === b.pe?.ntm_pe &&
+    a.pe?.ttm_pe === b.pe?.ttm_pe &&
+    a.pe?.r10 === b.pe?.r10 &&
+    a.pe?.fy2_down === b.pe?.fy2_down &&
+    a.ext?.session === b.ext?.session &&
+    a.ext?.price === b.ext?.price &&
+    a.ext?.change_pct === b.ext?.change_pct &&
+    a.risk?.level === b.risk?.level &&
+    a.risk?.dd52 === b.risk?.dd52 &&
+    a.risk?.below200 === b.risk?.below200 &&
+    a.risk?.market === b.risk?.market
+  );
+}

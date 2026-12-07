@@ -42,7 +42,8 @@ async function openRegister() {
   await act(async () => {
     await new Promise((r) => setTimeout(r, 500));
   });
-  await fireEvent.press(screen.getByLabelText('注册'));
+  // 登录页只有一屏登录，注册从下面的文字链接进
+  await fireEvent.press(screen.getByLabelText('有邀请码？注册'));
 }
 
 async function fillCommon() {
@@ -70,6 +71,20 @@ describe('邮箱注册', () => {
     await fireEvent.press(screen.getByLabelText('验证并登录'));
     // 用服务器回的（规范化过的）邮箱去验
     expect(mockSession.verifySignup).toHaveBeenCalledWith(SERVER, 'mom@example.com', '123456');
+  });
+
+  test('填码那一步：不显示服务器地址和密码，可以回去改邮箱', async () => {
+    mockConfig = { google_client_id: null, mail: true, signup_email: true };
+    await openRegister();
+    await fillCommon();
+    await fireEvent.changeText(screen.getByLabelText('邮箱'), 'Mom@Example.com');
+    await fireEvent.press(screen.getByLabelText('发验证码到邮箱'));
+    expect(screen.queryByLabelText('服务器地址')).toBeNull();
+    expect(screen.queryByLabelText('密码')).toBeNull();
+    await fireEvent.press(screen.getByLabelText('邮箱填错了？返回修改'));
+    // 回到注册页，填过的都还在
+    expect(screen.getByLabelText('邮箱').props.value).toBe('Mom@Example.com');
+    expect(screen.getByLabelText('邀请码').props.value).toBe('inv-123');
   });
 
   test('老服务器：不问邮箱，照旧直接注册', async () => {

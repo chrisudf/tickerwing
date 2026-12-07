@@ -5,7 +5,7 @@ import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { AppState, Platform, StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
@@ -13,7 +13,8 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
 import { ApiError } from '@/lib/api';
 import { syncPush } from '@/lib/device';
-import { QUOTES_KEY } from '@/lib/queries';
+import { forgetFeedSeen } from '@/lib/unread';
+import { shouldPersistQuery } from '@/lib/queries';
 import { configureNotifications, useNotificationRouting } from '@/lib/push';
 import { SessionProvider, useSession } from '@/lib/session';
 
@@ -49,28 +50,53 @@ const queryClient = new QueryClient({
 function QueryLayer({ children }: { children: ReactNode }) {
   const { session, isLoading, signOut } = useSession();
 
-  // token 被作废或过期：任何一个请求回 401 就退回登录页
-  useEffect(
-    () =>
-      queryClient.getQueryCache().subscribe((event) => {
-        if (event.type !== 'updated' || event.action.type !== 'error') return;
-        const { error } = event.action;
-        if (error instanceof ApiError && error.status === 401) signOut();
-      }),
-    [signOut],
-  );
-
-  // 退出登录时清掉缓存，下一个登录的人不会看到上一个人的名单
+  // token 被作废或过期：任何一个请求回 401 就退回登录页。查询和改动（开关、保存）都看
   useEffect(() => {
-    if (!isLoading && !session) queryClient.clear();
-  }, [isLoading, session]);
+    const expired = (error: unknown) => {
+      if (error instanceof ApiError && error.status === 401) void signOut();
+    };
+    const offQueries = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === 'updated' && event.action.type === 'error') expired(event.action.error);
+    });
+    const offMutations = queryClient.getMutationCache().subscribe((event) => {
+      if (event.type === 'updated' && event.action.type === 'error') expired(event.action.error);
+    });
+    return () => {
+      offQueries();
+      offMutations();
+    };
+  }, [signOut]);
+
+  // 退出登录时清掉缓存（内存里的和存在本机的），下一个登录的人不会看到上一个人的名单。
+  // 缓存键本身也按用户分开（cacheScope），这里是第二道
+  const signedOut = !isLoading && !session;
+  const signedOutRef = useRef(signedOut);
+  useEffect(() => {
+    signedOutRef.current = signedOut;
+    if (signedOut) {
+      queryClient.clear();
+      void persister.removeClient();
+      // 动态里「看过哪些」的记录带着股票代码，一起清
+      void forgetFeedSeen();
+    }
+  }, [signedOut]);
 
   return (
-    <PersistQueryClientProvider client={queryClient} persistOptions={{
+    <PersistQueryClientProvider
+      client={queryClient}
+      // 启动时从本机读回缓存是异步的，可能比上面那次清理晚到：读完时没登录就再清一次
+      onSuccess={() => {
+        if (signedOutRef.current) {
+          queryClient.clear();
+          void persister.removeClient();
+        }
+      }}
+      persistOptions={{
         persister,
         maxAge: 7 * DAY,
-        // 实时报价不落盘：离线打开时显示扫描里的价，不把几天前的报价当成实时的
-        dehydrateOptions: { shouldDehydrateQuery: (q) => q.state.status === 'success' && q.queryKey[1] !== QUOTES_KEY },
+        dehydrateOptions: {
+          shouldDehydrateQuery: (q) => shouldPersistQuery(q.queryKey, q.state.status),
+        },
       }}>
       {children}
     </PersistQueryClientProvider>
@@ -111,6 +137,7 @@ function RootNavigator() {
         <Stack.Screen name="f13/[symbol]" options={{ title: '' }} />
         <Stack.Screen name="edit-watchlist" options={{ presentation: 'modal', title: '编辑名单' }} />
         <Stack.Screen name="admin" options={{ title: '邀请和用户' }} />
+        <Stack.Screen name="search" options={{ title: '找股票' }} />
       </Stack.Protected>
       <Stack.Protected guard={!session}>
         <Stack.Screen name="login" options={{ headerShown: false }} />

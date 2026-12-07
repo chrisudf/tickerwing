@@ -9,7 +9,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
-import type { Quote, Quotes } from '@/lib/api';
+import { cacheScope, type Quote, type Quotes } from '@/lib/api';
 import { QUOTE_BATCH, quotesKey } from '@/lib/queries';
 import { useSession } from '@/lib/session';
 
@@ -84,6 +84,7 @@ export function useQuoteStream(tickers: string[], enabled: boolean): StreamState
 
   const serverUrl = session?.serverUrl;
   const token = session?.token;
+  const scope = session ? cacheScope(session) : '';
   useEffect(() => {
     if (!on || !serverUrl || !token) return;
     let stopped = false;
@@ -112,7 +113,7 @@ export function useQuoteStream(tickers: string[], enabled: boolean): StreamState
           attempt = 0;
           const cur = listRef.current;
           const incoming = msg.quotes;
-          const key = quotesKey(serverUrl, cur);
+          const key = quotesKey(scope, cur);
           // 轮询可能还有一次在路上：取消掉，免得它晚回来把推来的新价盖成旧的
           void qc.cancelQueries({ queryKey: key });
           qc.setQueryData<Quotes>(key, (old) =>
@@ -147,7 +148,7 @@ export function useQuoteStream(tickers: string[], enabled: boolean): StreamState
       sockRef.current = null;
       setState({ connected: false, live: false });
     };
-  }, [on, serverUrl, token, qc]);
+  }, [on, serverUrl, token, scope, qc]);
 
   return state;
 }

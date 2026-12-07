@@ -1,24 +1,31 @@
 /**
- * 每屏一个查询。键里带服务器地址：换服务器或换账号后不会读到上一个的缓存。
+ * 每屏一个查询。键的第一段是 cacheScope（服务器地址 + 用户名）：换服务器或换账号后
+ * 不会读到上一个的缓存。
  */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
 
 import {
   ApiError,
+  cacheScope,
   fetchAuthConfig,
   request,
+  requestOrOld,
   type AdminInvite,
   type AdminInvites,
   type AdminUsers,
+  type Alerts,
   type ResetCode,
   SLOW_TIMEOUT_MS,
   type Card,
   type ChartRange,
   type Company,
+  type CompanySearch,
   type Feed,
   type Financials,
   type Freq,
   type Insider,
+  type LoginSession,
   type Me,
   type Notify,
   type NotifyChanges,
@@ -32,8 +39,10 @@ import {
   type User,
   type Watchlist,
 } from '@/lib/api';
-import { disablePush, enablePush, registeredToken } from '@/lib/device';
+import { disablePush, enablePush, registeredToken, syncPush } from '@/lib/device';
+import { parseSearch, searchTerm, withTicker } from '@/lib/search';
 import { useSession } from '@/lib/session';
+import { noteFeed, unreadIds, useFeedSeen } from '@/lib/unread';
 
 function useAuthed(): Session {
   const { session } = useSession();
@@ -42,22 +51,25 @@ function useAuthed(): Session {
 }
 
 const keys = {
-  me: (s: Session) => [s.serverUrl, 'me'] as const,
-  authConfig: (s: Session) => [s.serverUrl, 'auth-config'] as const,
-  watchlist: (s: Session) => [s.serverUrl, 'watchlist'] as const,
-  feed: (s: Session) => [s.serverUrl, 'feed'] as const,
-  card: (s: Session, ticker: string) => [s.serverUrl, 'card', ticker] as const,
-  notify: (s: Session) => [s.serverUrl, 'notify'] as const,
-  financials: (s: Session, ticker: string, freq: Freq) => [s.serverUrl, 'financials', ticker, freq] as const,
-  segments: (s: Session, ticker: string, freq: Freq) => [s.serverUrl, 'segments', ticker, freq] as const,
-  insider: (s: Session, ticker: string) => [s.serverUrl, 'insider', ticker] as const,
-  offering: (s: Session, ticker: string) => [s.serverUrl, 'offering', ticker] as const,
-  f13: (s: Session, ticker: string) => [s.serverUrl, 'f13', ticker] as const,
-  chart: (s: Session, ticker: string, range: ChartRange) => [s.serverUrl, 'chart', ticker, range] as const,
-  thisDevice: (s: Session) => [s.serverUrl, 'this-device'] as const,
-  adminInvites: (s: Session) => [s.serverUrl, 'admin', 'invites'] as const,
-  adminUsers: (s: Session) => [s.serverUrl, 'admin', 'users'] as const,
-  quotes: (s: Session, tickers: string) => quotesKey(s.serverUrl, tickers),
+  me: (s: Session) => [cacheScope(s), 'me'] as const,
+  authConfig: (s: Session) => [cacheScope(s), 'auth-config'] as const,
+  watchlist: (s: Session) => [cacheScope(s), 'watchlist'] as const,
+  feed: (s: Session) => [cacheScope(s), 'feed'] as const,
+  card: (s: Session, ticker: string) => [cacheScope(s), 'card', ticker] as const,
+  notify: (s: Session) => [cacheScope(s), 'notify'] as const,
+  financials: (s: Session, ticker: string, freq: Freq) => [cacheScope(s), 'financials', ticker, freq] as const,
+  segments: (s: Session, ticker: string, freq: Freq) => [cacheScope(s), 'segments', ticker, freq] as const,
+  insider: (s: Session, ticker: string) => [cacheScope(s), 'insider', ticker] as const,
+  offering: (s: Session, ticker: string) => [cacheScope(s), 'offering', ticker] as const,
+  f13: (s: Session, ticker: string) => [cacheScope(s), 'f13', ticker] as const,
+  chart: (s: Session, ticker: string, range: ChartRange) => [cacheScope(s), 'chart', ticker, range] as const,
+  thisDevice: (s: Session) => [cacheScope(s), 'this-device'] as const,
+  adminInvites: (s: Session) => [cacheScope(s), 'admin', 'invites'] as const,
+  adminUsers: (s: Session) => [cacheScope(s), 'admin', 'users'] as const,
+  sessions: (s: Session) => [cacheScope(s), 'sessions'] as const,
+  alerts: (s: Session) => [cacheScope(s), 'alerts'] as const,
+  companySearch: (s: Session, q: string) => [cacheScope(s), 'company-search', q] as const,
+  quotes: (s: Session, tickers: string) => quotesKey(cacheScope(s), tickers),
 };
 
 export function useMe() {
@@ -88,8 +100,19 @@ export const QUOTE_POLL_MS = 15_000;          // 盘前、盘中、盘后
 export const QUOTE_IDLE_MS = 5 * 60_000;      // 休市时
 
 /** 一份名单的报价缓存键。推送（lib/stream）收到的价也写进这里。 */
-export function quotesKey(serverUrl: string, tickers: string) {
-  return [serverUrl, QUOTES_KEY, tickers] as const;
+export function quotesKey(scope: string, tickers: string) {
+  return [scope, QUOTES_KEY, tickers] as const;
+}
+
+/**
+ * 哪些查询的结果存到本机（没网时还能看到上一份）。不存的：
+ * - 实时报价：离线打开时不该把几天前的报价当成实时的
+ * - 管理页（别人的用户名、登录情况）和 /me（邮箱）：离线用不上，没必要明文留在手机上
+ */
+const NO_PERSIST: ReadonlySet<unknown> = new Set([QUOTES_KEY, 'admin', 'me', 'sessions', 'company-search']);
+
+export function shouldPersistQuery(queryKey: readonly unknown[], status: string): boolean {
+  return status === 'success' && !NO_PERSIST.has(queryKey[1]);
 }
 
 /** 服务器 /quotes 一次最多问这么多只（名单最多 100 只，所以要分批）。 */
@@ -154,9 +177,34 @@ export function usePriceChart(ticker: string, range: ChartRange) {
   });
 }
 
+/** 动态留几天的历史（服务器最多 14 天）。老服务器不认识这个参数，照旧只回最近一份扫描 */
+export const FEED_DAYS = 14;
+
 export function useFeed() {
   const s = useAuthed();
-  return useQuery({ queryKey: keys.feed(s), queryFn: () => request<Feed>(s, '/feed') });
+  return useQuery({
+    queryKey: keys.feed(s),
+    queryFn: () => request<Feed>(s, `/feed?days=${FEED_DAYS}`),
+  });
+}
+
+/**
+ * 动态里没看过的有几条（tab 上的数字）。顺手把「第一次用，现有的全算看过」记下来。
+ * 只有 tab 栏用：它一直挂着，所以这里的 useEffect 每来一份新动态都会跑到。
+ */
+export function useFeedUnread(): number {
+  const s = useAuthed();
+  const scope = cacheScope(s);
+  const { data } = useFeed();
+  const state = useFeedSeen(scope);
+  useEffect(() => {
+    if (data && state.first) noteFeed(scope, data.items.map((i) => i.id), false);
+  }, [data, state.first, scope]);
+  if (!data || !state.loaded || state.first) return 0;
+  return unreadIds(
+    data.items.map((i) => i.id),
+    state.seenSet,
+  ).length;
 }
 
 export function useCard(ticker: string) {
@@ -180,7 +228,7 @@ export function useSaveWatchlist() {
     onSuccess: (data) => {
       qc.setQueryData(keys.watchlist(s), data);
       qc.invalidateQueries({ queryKey: keys.feed(s) });
-      qc.invalidateQueries({ queryKey: [s.serverUrl, 'card'] });
+      qc.invalidateQueries({ queryKey: [cacheScope(s), 'card'] });
     },
   });
 }
@@ -238,6 +286,48 @@ export function useSaveZone(ticker: string) {
 export function useNotify() {
   const s = useAuthed();
   return useQuery({ queryKey: keys.notify(s), queryFn: () => request<Notify>(s, '/me/notify') });
+}
+
+/**
+ * 我设的价格提醒（所有票的）。老服务器没有这个接口（404）：data 一直是 undefined，
+ * 页面上不显示价格提醒那一块。
+ */
+export function useAlerts() {
+  const s = useAuthed();
+  return useQuery({
+    queryKey: keys.alerts(s),
+    queryFn: () => request<Alerts>(s, '/me/alerts'),
+    staleTime: 30_000,
+  });
+}
+
+/** 加一个 / 删一个 / 把触发过的重新开启。服务器每次都回改完以后的整份列表 */
+export function useAlertActions() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  const options = {
+    onSuccess: (data: Alerts) => {
+      if (Array.isArray(data?.alerts)) qc.setQueryData(keys.alerts(s), data);
+    },
+    // 失败了（比如那条已经在别的设备上删掉）也重新取一遍，别留着过时的列表
+    onError: () => qc.invalidateQueries({ queryKey: keys.alerts(s) }),
+  };
+  const add = useMutation({
+    mutationFn: (body: { ticker: string; kind: 'above' | 'below'; price: number }) =>
+      request<Alerts>(s, '/me/alerts', { method: 'POST', body }),
+    ...options,
+  });
+  const remove = useMutation({
+    mutationFn: (id: number | string) =>
+      request<Alerts>(s, `/me/alerts/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
+    ...options,
+  });
+  const rearm = useMutation({
+    mutationFn: (id: number | string) =>
+      request<Alerts>(s, `/me/alerts/${encodeURIComponent(String(id))}/rearm`, { method: 'POST' }),
+    ...options,
+  });
+  return { add, remove, rearm };
 }
 
 /** 这台设备有没有登记过推送（看本机记录）。 */
@@ -376,6 +466,55 @@ export function useCompanyLookup() {
   });
 }
 
+/**
+ * 按公司名或代码找票。raw 是搜索框里的字（调用方先做防抖）；空的不查。
+ * 换词时先留着上一份结果，列表不会闪成空白。
+ */
+export function useCompanySearch(raw: string) {
+  const s = useAuthed();
+  const q = searchTerm(raw);
+  return useQuery({
+    queryKey: keys.companySearch(s, q.toLowerCase()),
+    queryFn: async (): Promise<CompanySearch> =>
+      parseSearch(await request<unknown>(s, `/company/search?q=${encodeURIComponent(q)}&limit=10`)),
+    enabled: q.length > 0,
+    staleTime: 5 * 60_000,
+    gcTime: 5 * 60_000,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/**
+ * 个股页的「加入名单 / 移出名单」：在现在的名单上加一只（放最后）或去掉一只，整份存回去。
+ * 跟随默认名单的人这样一改，就变成自己的名单了（和编辑名单页保存一样）。
+ */
+export function useToggleWatchlist() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ ticker, add }: { ticker: string; add: boolean }) => {
+      // 以服务器现在的名单为准，不用手上可能过时的那份
+      const now = await qc.fetchQuery({
+        queryKey: keys.watchlist(s),
+        queryFn: () => request<Watchlist>(s, '/me/watchlist'),
+        staleTime: 0,
+      });
+      const tickers = withTicker(
+        now.rows.map((r) => r.ticker),
+        ticker,
+        add,
+      );
+      return request<Watchlist>(s, '/me/watchlist', { method: 'PUT', body: { tickers } });
+    },
+    onSuccess: (data, { ticker }) => {
+      qc.setQueryData(keys.watchlist(s), data);
+      qc.invalidateQueries({ queryKey: keys.feed(s) });
+      qc.invalidateQueries({ queryKey: keys.me(s) });
+      return qc.invalidateQueries({ queryKey: keys.card(s, ticker) });
+    },
+  });
+}
+
 /** 改密码。成功后别的设备的登录会失效，这台不受影响。 */
 /** 改密码。没设过密码的 Google 用户不带 old，带刚拿到的 Google id_token 代替 */
 export function useChangePassword() {
@@ -405,15 +544,31 @@ function useAccountMutation<V>(fn: (s: Session, v: V) => Promise<{ user: User }>
   });
 }
 
+/**
+ * 再确认一次是本人的凭据：有密码的带 password；没密码、绑了 Google 的带刚重新登录拿到的
+ * Google ID token。既没密码也没绑 Google 的账号（命令行建的）服务器不设这道关，什么都不带。
+ * 老服务器不认识这几个字段，会直接忽略。
+ */
+export type Proof = { password?: string; id_token?: string };
+
+/** 绑定 Google。idToken 是要绑上来的那个账号；password 是再确认身份用的 */
 export function useLinkGoogle() {
-  return useAccountMutation((s, idToken: string) =>
-    request<{ user: User }>(s, '/me/google', { method: 'POST', body: { id_token: idToken } }),
+  return useAccountMutation((s, v: { idToken: string; password?: string }) =>
+    request<{ user: User }>(s, '/me/google', {
+      method: 'POST',
+      body: { id_token: v.idToken, ...(v.password ? { password: v.password } : {}) },
+    }),
   );
 }
 
+/** 解绑 Google（服务器要求先有密码）。老服务器没有带凭据的接口，退回老的 DELETE */
 export function useUnlinkGoogle() {
-  return useAccountMutation((s, _: void) =>
-    request<{ user: User }>(s, '/me/google', { method: 'DELETE' }),
+  return useAccountMutation((s, proof: Proof) =>
+    requestOrOld<{ user: User }>(
+      s,
+      { path: '/me/google/unlink', init: { method: 'POST', body: proof } },
+      { path: '/me/google', init: { method: 'DELETE' } },
+    ),
   );
 }
 
@@ -421,10 +576,10 @@ export function useUnlinkGoogle() {
 export function useSendEmailCode() {
   const s = useAuthed();
   return useMutation({
-    mutationFn: (email: string) =>
+    mutationFn: ({ email, ...proof }: { email: string } & Proof) =>
       request<{ sent: string; minutes: number }>(s, '/me/email', {
         method: 'POST',
-        body: { email },
+        body: { email, ...proof },
       }),
   });
 }
@@ -435,9 +590,14 @@ export function useVerifyEmail() {
   );
 }
 
+/** 解绑邮箱。老服务器没有带凭据的接口，退回老的 DELETE */
 export function useRemoveEmail() {
-  return useAccountMutation((s, _: void) =>
-    request<{ user: User }>(s, '/me/email', { method: 'DELETE' }),
+  return useAccountMutation((s, proof: Proof) =>
+    requestOrOld<{ user: User }>(
+      s,
+      { path: '/me/email/remove', init: { method: 'POST', body: proof } },
+      { path: '/me/email', init: { method: 'DELETE' } },
+    ),
   );
 }
 
@@ -509,6 +669,97 @@ export function useSignOutUser() {
     mutationFn: (uid: number) =>
       request<{ ok: boolean; revoked: number }>(s, `/admin/users/${uid}/sign-out`, { method: 'POST' }),
     onSettled: () => qc.invalidateQueries({ queryKey: keys.adminUsers(s) }),
+  });
+}
+
+/** 停用 / 恢复一个用户。停用后他登录不了，名单和设置留着 */
+export function useDisableUser() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ uid, disabled }: { uid: number; disabled: boolean }) =>
+      request<{ ok: boolean; disabled: boolean; revoked: number }>(s, `/admin/users/${uid}/disable`, {
+        method: 'POST',
+        body: { disabled },
+      }),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.adminUsers(s) }),
+  });
+}
+
+/** 删掉一个用户：和他自己在 app 里删号删的是同一批东西，找不回来 */
+export function useDeleteUser() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (uid: number) =>
+      request<{ ok: boolean; name: string }>(s, `/admin/users/${uid}/delete`, { method: 'POST' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.adminUsers(s) }),
+  });
+}
+
+/**
+ * 再确认一次是本人：对了以后当前这个登录在 minutes 分钟内算「刚确认过」，管理员的写操作要它。
+ */
+export const REAUTH_KEY = ['reauth'] as const;
+
+export function useReauth() {
+  const s = useAuthed();
+  return useMutation({
+    mutationKey: REAUTH_KEY,
+    mutationFn: (proof: Proof) =>
+      request<{ ok: boolean; minutes: number }>(s, '/me/reauth', { method: 'POST', body: proof }),
+  });
+}
+
+// --------------------------------------------------------------------------
+// 登录设备：自己在哪些设备上登录着，让某一台或别的全部退出
+// --------------------------------------------------------------------------
+
+/** 老服务器没有这个接口（404）：data 一直是 undefined，页面上整块不显示 */
+export function useSessions() {
+  const s = useAuthed();
+  return useQuery({
+    queryKey: keys.sessions(s),
+    queryFn: () => request<{ sessions: LoginSession[] }>(s, '/me/sessions'),
+    staleTime: 0,
+  });
+}
+
+/** 让某一台退出（不是当前这台；当前这台用「退出登录」） */
+export function useRevokeSession() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      request<{ ok: boolean }>(s, `/me/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: keys.sessions(s) });
+      void qc.invalidateQueries({ queryKey: keys.notify(s) });
+    },
+  });
+}
+
+/**
+ * 除了这一台全部退出。服务器回 reregister = true 时，本机的推送登记可能也被一起摘了
+ * （升级前登记的分不清是哪台的）：悄悄重新登记一次。
+ */
+export function useRevokeOtherSessions() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const r = await request<{ ok: boolean; revoked: number; reregister?: boolean }>(
+        s,
+        '/me/sessions/revoke-others',
+        { method: 'POST' },
+      );
+      if (r.reregister) await syncPush(s);
+      return r;
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: keys.sessions(s) });
+      void qc.invalidateQueries({ queryKey: keys.notify(s) });
+    },
   });
 }
 

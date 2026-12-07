@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   Pressable,
   RefreshControl,
@@ -11,65 +12,181 @@ import {
 } from 'react-native';
 
 import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
+import { PasswordInput } from '@/components/password-input';
 import { Button, Card, Divider, Placeholder, SectionTitle, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { useTheme } from '@/hooks/use-theme';
 import {
+  adminErrorLine,
   ago,
   canSwitchPermanence,
   groupCode,
   inviteMessage,
   inviteState,
+  needsReauth,
   resetMessage,
   serverSupportsPermanent,
+  type ReauthStep,
 } from '@/lib/admin';
-import type { AdminInvite, AdminUser, ResetCode } from '@/lib/api';
+import type { AdminInvite, AdminUser, ResetCode, User } from '@/lib/api';
+import { confirm } from '@/lib/confirm';
+import { GoogleCancelled, googleAvailable, googleIdToken } from '@/lib/google';
 import {
+  REAUTH_KEY,
   useAdminInvites,
   useAdminUsers,
+  useAuthConfig,
   useCreateInvite,
+  useDeleteUser,
+  useDisableUser,
   useMe,
+  useReauth,
   useResetCode,
   useRevokeInvite,
   useSetInvitePermanent,
   useSignOutUser,
 } from '@/lib/queries';
+import { pinnedServer } from '@/lib/server';
 import { useSession } from '@/lib/session';
 
 const now = () => Date.now() / 1000;
 
-/** 管理员页：发邀请码、给忘了密码的人生成重置码、让丢了手机的人退出登录。只有 owner 进得来。 */
+/** 确认身份走到哪一步。各行下面那句话跟着它变，见 adminErrorLine */
+const ReauthContext = createContext<ReauthStep>(null);
+
+function ActionError({ error }: { error: unknown }) {
+  const line = adminErrorLine(error, useContext(ReauthContext));
+  if (!line) return null;
+  return <T color={line.tone === 'error' ? 'down' : 'textSecondary'}>{line.text}</T>;
+}
+
+/**
+ * 管理员页：发邀请码、给忘了密码的人生成重置码、让丢了手机的人退出登录、停用和删除用户。
+ * 只有 owner 进得来。
+ *
+ * 会改东西的操作，服务器要求当前这个登录 10 分钟内确认过是本人（刚登录的算确认过）。
+ * 没确认过就回 403 + reauth_required：这一页顶上冒出一张确认身份的卡片，确认完再点一次
+ * 刚才的操作。老服务器不设这道关，卡片永远不会出现。
+ */
 export default function AdminScreen() {
   const theme = useTheme();
   const me = useMe();
   const invites = useAdminInvites();
   const users = useAdminUsers();
-  const refreshing = invites.isRefetching || users.isRefetching;
+  const pull = usePullRefresh(invites.refetch, users.refetch);
   const scrollRef = useRef<ScrollViewInstance>(null);
+  const qc = useQueryClient();
+  const [reauth, setReauth] = useState<ReauthStep>(null);
+
+  // 这一页上任何一个改动被服务器以「要先确认身份」拒绝，都在这里接住
+  useEffect(
+    () =>
+      qc.getMutationCache().subscribe((event) => {
+        if (event.type !== 'updated') return;
+        // 确认身份那一下自己也是一次改动，不算「再点的那一次」
+        if (event.mutation.options.mutationKey?.[0] === REAUTH_KEY[0]) return;
+        const { status, error } = event.mutation.state;
+        // 确认完以后再点的那一次成功了：「再点一次」那句话撤掉
+        if (status === 'success') setReauth((cur) => (cur === 'done' ? null : cur));
+        if (status !== 'error' || !needsReauth(error)) return;
+        setReauth('needed');
+        scrollRef.current?.scrollTo({ y: 0, animated: true });
+      }),
+    [qc],
+  );
+
   if (me.isPending) return <Placeholder loading />;
   if (!me.data?.user.is_owner) return <Placeholder message="只有管理员能用这一页" />;
   return (
-    <KeyboardAvoid scrollRef={scrollRef}>
-      <ScrollView
-        ref={scrollRef}
-        automaticallyAdjustKeyboardInsets
-        style={{ backgroundColor: theme.background }}
-        contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled"
-        contentInsetAdjustmentBehavior="automatic"
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              void invites.refetch();
-              void users.refetch();
-            }}
+    <ReauthContext value={reauth}>
+      <KeyboardAvoid scrollRef={scrollRef}>
+        <ScrollView
+          ref={scrollRef}
+          automaticallyAdjustKeyboardInsets
+          style={{ backgroundColor: theme.background }}
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          contentInsetAdjustmentBehavior="automatic"
+          refreshControl={
+            <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} />
+          }>
+          {reauth === 'needed' ? (
+            <ReauthCard user={me.data.user} onDone={() => setReauth('done')} />
+          ) : reauth === 'done' ? (
+            <Card>
+              <T color="textSecondary">确认好了。再点一次刚才的操作。</T>
+            </Card>
+          ) : null}
+          <InvitesCard />
+          <UsersCard />
+        </ScrollView>
+      </KeyboardAvoid>
+    </ReauthContext>
+  );
+}
+
+/** 确认一次是本人：有密码的输密码，没密码、绑了 Google 的重新点一次 Google */
+function ReauthCard({ user, onDone }: { user: User; onDone: () => void }) {
+  const theme = useTheme();
+  const config = useAuthConfig();
+  const reauth = useReauth();
+  const [password, setPassword] = useState('');
+  const [googleError, setGoogleError] = useState<string | null>(null);
+  const webClientId = config.data?.google_client_id;
+  const viaGoogle = !user.has_password && !!user.google;
+  const googleOK = !!webClientId && googleAvailable();
+
+  const withGoogle = async () => {
+    setGoogleError(null);
+    try {
+      reauth.mutate({ id_token: await googleIdToken(webClientId!) }, { onSuccess: onDone });
+    } catch (e) {
+      if (!(e instanceof GoogleCancelled))
+        setGoogleError(e instanceof Error ? e.message : 'Google 确认失败');
+    }
+  };
+
+  return (
+    <Card>
+      <SectionTitle>先确认是你本人</SectionTitle>
+      <T variant="small" color="textMuted">
+        发邀请码、生成重置码、让人退出、停用和删除用户之前要确认一次，确认后 10 分钟内不用再输。
+      </T>
+      {user.has_password ? (
+        <>
+          <PasswordInput
+            style={[
+              styles.input,
+              { color: theme.text, backgroundColor: theme.background, borderColor: theme.border },
+            ]}
+            value={password}
+            onChangeText={setPassword}
+            placeholder="你的密码"
+            placeholderTextColor={theme.textMuted}
+            autoComplete="current-password"
+            textContentType="password"
+            accessibilityLabel="密码"
           />
-        }>
-        <InvitesCard />
-        <UsersCard />
-      </ScrollView>
-    </KeyboardAvoid>
+          <Button
+            title="确认"
+            busy={reauth.isPending}
+            disabled={!password}
+            onPress={() => reauth.mutate({ password }, { onSuccess: onDone })}
+          />
+        </>
+      ) : viaGoogle && googleOK ? (
+        <Button title="用 Google 确认" busy={reauth.isPending} onPress={() => void withGoogle()} />
+      ) : (
+        <T color="textSecondary">
+          {viaGoogle
+            ? '这个版本的 app 用不了 Google 确认：退出再重新登录一次，10 分钟内可以用这一页。'
+            : '退出再重新登录一次，10 分钟内可以用这一页。'}
+        </T>
+      )}
+      {reauth.error ? <T color="down">{reauth.error.message}</T> : null}
+      {googleError ? <T color="down">{googleError}</T> : null}
+    </Card>
   );
 }
 
@@ -136,7 +253,7 @@ function InvitesCard() {
           />
         </View>
       ) : null}
-      {create.error ? <T color="down">{create.error.message}</T> : null}
+      <ActionError error={create.error} />
       <Button
         title="生成邀请码"
         busy={create.isPending}
@@ -160,13 +277,18 @@ function InvitesCard() {
       {fresh?.code ? (
         <OneTimeCode
           code={fresh.code}
-          message={inviteMessage(fresh.code, session?.serverUrl ?? '', days, !!fresh.permanent)}
+          message={inviteMessage(
+            fresh.code,
+            pinnedServer() ? null : (session?.serverUrl ?? ''),
+            days,
+            !!fresh.permanent,
+          )}
           hint="只显示这一次，离开这页就看不到了。分享出去，或长按复制。"
         />
       ) : null}
 
       {invites.error ? <T color="down">{invites.error.message}</T> : null}
-      {setPermanent.error ? <T color="down">{setPermanent.error.message}</T> : null}
+      <ActionError error={setPermanent.error} />
       {invites.data?.invites.map((inv) => {
         const st = inviteState(inv, now());
         return (
@@ -219,7 +341,7 @@ function InvitesCard() {
           </View>
         );
       })}
-      {revoke.error ? <T color="down">{revoke.error.message}</T> : null}
+      <ActionError error={revoke.error} />
     </Card>
   );
 }
@@ -244,6 +366,7 @@ function UsersCard() {
             ? `一台设备 ${users.data.token_idle_days} 天没打开过 app 就自动退出登录，要重新输密码。`
             : '登录不会因为久不使用而失效。'}
           忘了密码的人：点他的名字，生成一个重置码发给他。手机丢了：让他所有设备退出登录。
+          不想让某个人再用：停用（数据留着，可以恢复）或删除账号。
         </T>
       ) : null}
     </Card>
@@ -253,11 +376,49 @@ function UsersCard() {
 function UserRow({ user, expanded, onToggle }: { user: AdminUser; expanded: boolean; onToggle: () => void }) {
   const resetCode = useResetCode();
   const signOut = useSignOutUser();
+  const disable = useDisableUser();
+  const remove = useDeleteUser();
   const [code, setCode] = useState<ResetCode | null>(null);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [done, setDone] = useState<string | null>(null);
-  const tags = [user.me ? '你' : null, user.is_owner ? '管理员' : null].filter(Boolean).join(' · ');
-  const sub = `最近活跃 ${ago(user.last_seen, now())} · ${user.sessions} 台设备登录着`;
+  const tags = [user.me ? '你' : null, user.is_owner ? '管理员' : null, user.disabled ? '已停用' : null]
+    .filter(Boolean)
+    .join(' · ');
+  const sub = user.disabled
+    ? `已停用，登录不了 · 最近活跃 ${ago(user.last_seen, now())}`
+    : `最近活跃 ${ago(user.last_seen, now())} · ${user.sessions} 台设备登录着`;
+  // 停用和删除：老服务器没有（不回 disabled 字段）；别的管理员动不了（服务器也会拒）
+  const canManage = user.disabled !== undefined && !user.is_owner;
+
+  const toggleDisabled = async () => {
+    setDone(null);
+    const disabling = !user.disabled;
+    const ok = await confirm(
+      disabling
+        ? {
+            title: `停用 ${user.name}？`,
+            message: '他的所有设备马上退出，之后用密码、Google、重置码都登录不了。名单和设置留着，恢复后接着用。',
+            confirm: '停用',
+            destructive: true,
+          }
+        : { title: `恢复 ${user.name}？`, message: '恢复后他可以重新登录。', confirm: '恢复' },
+    );
+    if (!ok) return;
+    disable.mutate(
+      { uid: user.id, disabled: disabling },
+      { onSuccess: () => setDone(disabling ? `已停用 ${user.name}。` : `已恢复 ${user.name}。`) },
+    );
+  };
+  const deleteUser = async () => {
+    setDone(null);
+    const ok = await confirm({
+      title: `删除 ${user.name} 的账号？`,
+      message: '他的名单、自己填的价值区、通知设置和登记的设备都会删掉，找不回来。只是不想让他再用，停用就够了。',
+      confirm: '永久删除',
+      destructive: true,
+    });
+    if (ok) remove.mutate(user.id);
+  };
 
   return (
     <View style={styles.user}>
@@ -289,12 +450,13 @@ function UserRow({ user, expanded, onToggle }: { user: AdminUser; expanded: bool
               accessibilityRole="button"
               accessibilityLabel={`给 ${user.name} 生成重置码`}
               hitSlop={8}
-              disabled={resetCode.isPending}
+              // 停用的账号服务器不给生成重置码：先恢复
+              disabled={resetCode.isPending || !!user.disabled}
               onPress={() => {
                 setDone(null);
                 resetCode.mutate(user.id, { onSuccess: setCode });
               }}>
-              <T color="accent">{code ? '重新生成重置码' : '生成重置码'}</T>
+              <T color={user.disabled ? 'textMuted' : 'accent'}>{code ? '重新生成重置码' : '生成重置码'}</T>
             </Pressable>
             {!confirmSignOut ? (
               <Pressable
@@ -319,9 +481,31 @@ function UserRow({ user, expanded, onToggle }: { user: AdminUser; expanded: bool
                 <T color="down">确认退出？</T>
               </Pressable>
             )}
+            {canManage ? (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={user.disabled ? `恢复 ${user.name}` : `停用 ${user.name}`}
+                  hitSlop={8}
+                  disabled={disable.isPending}
+                  onPress={() => void toggleDisabled()}>
+                  <T color={user.disabled ? 'accent' : 'down'}>{user.disabled ? '恢复' : '停用'}</T>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`删除 ${user.name} 的账号`}
+                  hitSlop={8}
+                  disabled={remove.isPending}
+                  onPress={() => void deleteUser()}>
+                  <T color="down">删除账号</T>
+                </Pressable>
+              </>
+            ) : null}
           </View>
-          {resetCode.error ? <T color="down">{resetCode.error.message}</T> : null}
-          {signOut.error ? <T color="down">{signOut.error.message}</T> : null}
+          <ActionError error={resetCode.error} />
+          <ActionError error={signOut.error} />
+          <ActionError error={disable.error} />
+          <ActionError error={remove.error} />
           {done ? <T color="textSecondary">{done}</T> : null}
           {code ? (
             <OneTimeCode
@@ -359,5 +543,5 @@ const styles = StyleSheet.create({
   confirm: { flexDirection: 'row', gap: Spacing.three },
   user: { gap: Spacing.two },
   form: { gap: Spacing.two },
-  actions: { flexDirection: 'row', gap: Spacing.four },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: Spacing.four, rowGap: Spacing.three },
 });

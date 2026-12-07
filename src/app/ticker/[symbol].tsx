@@ -17,13 +17,17 @@ import { TickerIcon } from '@/components/ticker-icon';
 import { Button, Card, Divider, Placeholder, SectionTitle, StateBadge, T } from '@/components/ui';
 import { ZoneBar } from '@/components/zone-bar';
 import { MaxContentWidth, Spacing, type ThemeColor } from '@/constants/theme';
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { useTheme } from '@/hooks/use-theme';
+import { alertDistance, alertKind, alertLabel, alertStatus, sortAlerts } from '@/lib/alerts';
 import type { Card as CardData, FilingEvent, Tier } from '@/lib/api';
+import { confirm } from '@/lib/confirm';
 import {
   bandText,
   changeColor,
   fiscalLabel,
   growthPct,
+  parseDecimal,
   pctRank,
   pe,
   prettyName,
@@ -34,7 +38,16 @@ import {
   zoneRange,
 } from '@/lib/format';
 import { usableQuotes, withQuote, type LiveRow } from '@/lib/live';
-import { useCard, useOffering, useQuotes, useSaveZone } from '@/lib/queries';
+import {
+  useAlertActions,
+  useAlerts,
+  useCard,
+  useNotify,
+  useOffering,
+  useQuotes,
+  useSaveZone,
+  useToggleWatchlist,
+} from '@/lib/queries';
 import { RISK_HELP, riskView } from '@/lib/risk';
 import { stateView } from '@/lib/state';
 import { useQuoteStream } from '@/lib/stream';
@@ -66,7 +79,8 @@ export default function TickerScreen() {
   const ticker = (symbol ?? '').toUpperCase();
   const theme = useTheme();
   const router = useRouter();
-  const { data, error, isPending, isRefetching, refetch } = useCard(ticker);
+  const { data, error, isPending, refetch } = useCard(ticker);
+  const pull = usePullRefresh(refetch);
 
   const row = useLiveRow(data, ticker);
   const [showTitle, setShowTitle] = useState(false);
@@ -115,11 +129,13 @@ export default function TickerScreen() {
               if (past !== showTitle) setShowTitle(past);
             }}
             refreshControl={
-              <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={theme.textSecondary} />
+              <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={theme.textSecondary} />
             }>
             <Quote card={data} row={row ?? data.row} />
+            <WatchlistToggle card={data} />
             <PriceChartCard ticker={ticker} zone={data.row.zone} />
             <ZoneCard card={data} row={row ?? data.row} />
+            <AlertsCard ticker={ticker} close={(row ?? data.row).close} />
             <TechCard card={data} />
             <RiskCard card={data} />
             <ValuationCard card={data} />
@@ -145,6 +161,60 @@ export default function TickerScreen() {
         </KeyboardAvoid>
       )}
     </>
+  );
+}
+
+/**
+ * 这只票在不在我的名单里；不在的给一个「加入名单」，在的可以移出。
+ * 从通知、动态、搜索进来的票不一定在名单里，以前只能退出去到编辑名单页再输一遍代码。
+ */
+function WatchlistToggle({ card }: { card: CardData }) {
+  const toggle = useToggleWatchlist();
+  const { ticker, in_watchlist: inList } = card;
+  const remove = async () => {
+    const ok = await confirm({
+      title: `把 ${ticker} 移出名单？`,
+      message: '自选页不再显示它，也不再收到它的提醒。你给它填的价值区会留着，加回来还在。',
+      confirm: '移出',
+      destructive: true,
+    });
+    if (ok) toggle.mutate({ ticker, add: false });
+  };
+  return (
+    <View style={styles.watchToggle}>
+      {inList ? (
+        <View style={styles.watchRow}>
+          <T variant="small" color="textMuted" style={styles.flex}>
+            在你的名单里
+          </T>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`把 ${ticker} 移出名单`}
+            disabled={toggle.isPending}
+            onPress={() => void remove()}
+            hitSlop={8}>
+            <T variant="small" color={toggle.isPending ? 'textMuted' : 'textSecondary'}>
+              移出名单
+            </T>
+          </Pressable>
+        </View>
+      ) : (
+        <>
+          <Button
+            title="加入名单"
+            kind="secondary"
+            busy={toggle.isPending}
+            onPress={() => toggle.mutate({ ticker, add: true })}
+          />
+          {!card.row.in_scan ? (
+            <T variant="small" color="textMuted">
+              这只票还没被扫描过：加入后下一次扫描才有状态和提醒，价值区要自己填。
+            </T>
+          ) : null}
+        </>
+      )}
+      {toggle.error ? <T color="down">{toggle.error.message}</T> : null}
+    </View>
   );
 }
 
@@ -219,6 +289,158 @@ function Quote({ card, row }: { card: CardData; row: LiveRow | CardData['row'] }
   );
 }
 
+/**
+ * 价格提醒：这只票涨到 / 跌到某个价时推一条通知。只填一个价，方向按它在现价上面还是下面定。
+ * 触发一次就停，想再用点「重新开启」。服务器没有这个功能（老版本）时整块不显示。
+ */
+function AlertsCard({ ticker, close }: { ticker: string; close: number | null }) {
+  const theme = useTheme();
+  const alerts = useAlerts();
+  const notify = useNotify();
+  const { add, remove, rearm } = useAlertActions();
+  const [adding, setAdding] = useState(false);
+  const [text, setText] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  if (!alerts.data) return null;
+
+  const mine = sortAlerts(alerts.data.alerts.filter((a) => a.ticker === ticker));
+  const full = alerts.data.alerts.length >= alerts.data.max;
+  const target = parseDecimal(text);
+  const kind = alertKind(target, close);
+
+  const submit = () => {
+    if (!(target > 0)) return setFormError('填一个正数');
+    if (!kind)
+      return setFormError(close == null ? '现在没有这只票的价，没法判断是涨到还是跌到' : '和现价一样，换一个价');
+    setFormError(null);
+    add.mutate(
+      { ticker, kind, price: target },
+      {
+        onSuccess: () => {
+          setText('');
+          setAdding(false);
+        },
+      },
+    );
+  };
+  const error = formError ?? add.error?.message ?? remove.error?.message ?? rearm.error?.message;
+
+  return (
+    <Card>
+      <SectionTitle
+        right={
+          adding || full ? null : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="加一个价格提醒"
+              onPress={() => {
+                setFormError(null);
+                add.reset();
+                setAdding(true);
+              }}
+              hitSlop={8}>
+              <T variant="small" color="accent">
+                加一个
+              </T>
+            </Pressable>
+          )
+        }>
+        价格提醒
+      </SectionTitle>
+
+      {mine.length === 0 && !adding ? (
+        <T color="textSecondary">还没设。到了你关心的价（比如价值区上沿）推一条通知，不用等每天两次的扫描。</T>
+      ) : null}
+      {mine.map((a, i) => (
+        <View key={String(a.id)}>
+          {i > 0 ? <Divider /> : null}
+          <View style={styles.alertRow}>
+            <View style={styles.flex}>
+              <T color={a.triggered_at == null ? 'text' : 'textMuted'}>{alertLabel(a)}</T>
+              <T variant="small" color="textMuted">
+                {[alertStatus(a), a.triggered_at == null ? alertDistance(a, close) : null]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </T>
+            </View>
+            {a.triggered_at != null ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`重新开启 ${alertLabel(a)}`}
+                disabled={rearm.isPending}
+                onPress={() => rearm.mutate(a.id)}
+                hitSlop={8}>
+                <T variant="small" color="accent">
+                  重新开启
+                </T>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`删除 ${alertLabel(a)}`}
+              disabled={remove.isPending}
+              onPress={() => remove.mutate(a.id)}
+              hitSlop={8}>
+              <T variant="small" color="textSecondary">
+                删除
+              </T>
+            </Pressable>
+          </View>
+        </View>
+      ))}
+
+      {adding ? (
+        <View style={styles.form}>
+          <View style={styles.formRow}>
+            <KeyboardTextInput
+              style={[
+                styles.input,
+                { color: theme.text, backgroundColor: theme.background, borderColor: theme.border },
+              ]}
+              value={text}
+              onChangeText={setText}
+              placeholder={close != null ? `现价 ${price(close)}` : '目标价'}
+              placeholderTextColor={theme.textMuted}
+              keyboardType="decimal-pad"
+              autoFocus
+              onSubmitEditing={submit}
+              accessibilityLabel="提醒的价"
+            />
+          </View>
+          {kind ? (
+            <T variant="small" color="textMuted">
+              {`${alertLabel({ kind, price: target })} 时提醒一次（${alertDistance({ price: target }, close)}）。`}
+            </T>
+          ) : null}
+          <View style={styles.formRow}>
+            <View style={styles.flex}>
+              <Button title="添加" onPress={submit} busy={add.isPending} />
+            </View>
+            <View style={styles.flex}>
+              <Button title="取消" kind="secondary" onPress={() => setAdding(false)} />
+            </View>
+          </View>
+        </View>
+      ) : null}
+      {error ? <T color="down">{error}</T> : null}
+      {full && !adding ? (
+        <T variant="small" color="textMuted">
+          {`最多设 ${alerts.data.max} 个，已经满了：删掉几个再加。`}
+        </T>
+      ) : null}
+      {!alerts.data.server_enabled ? (
+        <T variant="small" color="warn">
+          服务器还没开价格提醒，现在设了也不会触发。
+        </T>
+      ) : notify.data && notify.data.devices === 0 && mine.length > 0 ? (
+        <T variant="small" color="warn">
+          这个账号还没有设备开通知，触发了也收不到：到「设置 → 通知」里开启。
+        </T>
+      ) : null}
+    </Card>
+  );
+}
+
 function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
   const theme = useTheme();
   const { default_zone: fallback } = card;
@@ -237,8 +459,8 @@ function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
   };
 
   const submit = () => {
-    const a = Number(lo);
-    const b = Number(hi);
+    const a = parseDecimal(lo);
+    const b = parseDecimal(hi);
     if (!(a > 0) || !(b > a)) {
       setFormError('要两个正数，下沿小于上沿');
       return;
@@ -327,7 +549,17 @@ function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
             <Button
               title={fallback ? `恢复默认（${zoneRange(fallback)}）` : '清掉我填的'}
               kind="danger"
-              onPress={() => save.mutate(null, { onSuccess: () => setEditing(false) })}
+              onPress={async () => {
+                const ok = await confirm({
+                  title: fallback ? '恢复默认价值区？' : '清掉你填的价值区？',
+                  message: fallback
+                    ? `你填的 ${zoneRange(zone)} 会被删掉，换回默认的 ${zoneRange(fallback)}。`
+                    : `你填的 ${zoneRange(zone)} 会被删掉，这只票就没有价值区了。`,
+                  confirm: fallback ? '恢复默认' : '清掉',
+                  destructive: true,
+                });
+                if (ok) save.mutate(null, { onSuccess: () => setEditing(false) });
+              }}
               disabled={save.isPending}
             />
           ) : null}
@@ -713,6 +945,9 @@ const styles = StyleSheet.create({
   form: { gap: Spacing.two, marginTop: Spacing.two },
   formRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   flex: { flex: 1 },
+  watchToggle: { gap: Spacing.two },
+  alertRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
+  watchRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
   input: {
     flex: 1,
     minHeight: 44,

@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, usePreventRemove, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { useAnimatedRef, useAnimatedStyle } from 'react-native-reanimated';
@@ -9,10 +9,13 @@ import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { TickerIcon } from '@/components/ticker-icon';
 import { Button, Card, Placeholder, T } from '@/components/ui';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
+import { useDebounced } from '@/hooks/use-debounced';
 import { useTheme } from '@/hooks/use-theme';
-import { cleanTicker } from '@/lib/format';
+import { confirm } from '@/lib/confirm';
+import { cleanTicker, prettyName } from '@/lib/format';
 import { removeSelected, toggleAll, toggleOne } from '@/lib/selection';
-import { useCompanyLookup, useSaveWatchlist, useWatchlist } from '@/lib/queries';
+import { useCompanyLookup, useCompanySearch, useSaveWatchlist, useWatchlist } from '@/lib/queries';
+import { TICKER_RE } from '@/lib/search';
 
 export default function EditWatchlistScreen() {
   const { data, error, isPending, refetch } = useWatchlist();
@@ -37,9 +40,40 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
   // 查不到公司名的代码：说清原因，等用户点「仍然添加」
   const [unverified, setUnverified] = useState<{ ticker: string; why: string } | null>(null);
   const [added, setAdded] = useState<string | null>(null);
+  // 边打字边按公司名找：不知道代码怎么写时，从下面列出来的里面点一只
+  const term = useDebounced(draft.trim());
+  const search = useCompanySearch(term.length >= 2 ? term : '');
+  const suggestions =
+    // isPlaceholderData：新词的结果还没回来，手上的是上一个词的（keepPreviousData），不能拿来点
+    draft.trim().length >= 2 && term === draft.trim() && !search.isPlaceholderData
+      ? (search.data?.results ?? []).filter((r) => !list.includes(r.ticker)).slice(0, 5)
+      : [];
 
-  const close = () => (router.canGoBack() ? router.back() : router.replace('/'));
   const dirty = list.join(',') !== initial.join(',');
+  // 用户已经说了「放弃改动」，或者是保存成功 / 恢复默认之后自己要走：不再拦
+  const [allowLeave, setAllowLeave] = useState(false);
+
+  // 改了没保存就要离开（点返回、安卓返回键、iOS 下滑关掉这一页）：先问一句，不然改动悄悄丢了
+  const disablePrevention = usePreventRemove(dirty && !allowLeave, ({ repeat }) => {
+    void confirm({
+      title: '放弃没保存的改动？',
+      message: '名单改过了但还没点「保存」。',
+      confirm: '放弃改动',
+      cancel: '继续编辑',
+      destructive: true,
+    }).then((ok) => {
+      if (!ok) return;
+      setAllowLeave(true);
+      repeat();
+    });
+  });
+
+  const close = () => {
+    setAllowLeave(true);
+    disablePrevention();
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  };
   const canSave = dirty && list.length > 0 && !save.isPending;
   const allSelected = list.length > 0 && selected.size === list.length;
 
@@ -55,8 +89,12 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
     if (!t) return;
     setUnverified(null);
     setAdded(null);
-    if (!/^[A-Z.\-]{1,10}$/.test(t)) {
-      setAddError('代码只能是字母、点和横线，最多 10 位');
+    if (!TICKER_RE.test(t)) {
+      setAddError(
+        suggestions.length
+          ? '这不是代码的写法。按名字找的话，点下面列出的公司。'
+          : '代码只能是字母、点和横线，最多 10 位',
+      );
       return;
     }
     if (list.includes(t)) {
@@ -131,15 +169,38 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
             ]}
             value={draft}
             onChangeText={(text) => setDraft(text.toUpperCase())}
-            placeholder="加一只，比如 AAPL"
+            placeholder="代码或公司名，比如 AAPL"
             placeholderTextColor={theme.textMuted}
             autoCapitalize="characters"
             autoCorrect={false}
             onSubmitEditing={add}
-            accessibilityLabel="要加的股票代码"
+            accessibilityLabel="要加的股票代码或公司名"
           />
           <Button title="添加" kind="secondary" onPress={add} busy={lookup.isPending} />
         </View>
+        {suggestions.length ? (
+          <Card style={styles.suggestions}>
+            {suggestions.map((r) => (
+              <Pressable
+                key={r.ticker}
+                accessibilityRole="button"
+                accessibilityLabel={`添加 ${r.ticker} ${r.name ?? ''}`}
+                onPress={() => {
+                  setAddError(null);
+                  push(r.ticker, `已加 ${r.ticker}${r.name ? ` · ${prettyName(r.name)}` : ''}`);
+                }}
+                style={styles.suggestion}>
+                <T variant="bodyBold">{r.ticker}</T>
+                <T variant="small" color="textSecondary" numberOfLines={1} style={styles.suggestionName}>
+                  {prettyName(r.name) ?? ''}
+                </T>
+                <T variant="small" color="accent">
+                  添加
+                </T>
+              </Pressable>
+            ))}
+          </Card>
+        ) : null}
         {addError ? <T color="down">{addError}</T> : null}
         {unverified ? (
           <View style={styles.unverified}>
@@ -235,7 +296,15 @@ function Editor({ initial, custom }: { initial: string[]; custom: boolean }) {
           <Button
             title="恢复默认名单"
             kind="danger"
-            onPress={() => save.mutate(null, { onSuccess: close })}
+            onPress={async () => {
+              const ok = await confirm({
+                title: '恢复默认名单？',
+                message: '你自己加的票和排的顺序都会丢掉，换回默认名单。自己填的价值区不受影响。',
+                confirm: '恢复默认',
+                destructive: true,
+              });
+              if (ok) save.mutate(null, { onSuccess: close });
+            }}
             disabled={save.isPending}
           />
         ) : null}
@@ -348,6 +417,9 @@ const styles = StyleSheet.create({
   },
   addRow: { flexDirection: 'row', gap: Spacing.two, alignItems: 'center' },
   unverified: { gap: Spacing.two },
+  suggestions: { gap: 0, paddingVertical: Spacing.one },
+  suggestion: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44 },
+  suggestionName: { flex: 1 },
   input: {
     flex: 1,
     minHeight: 44,

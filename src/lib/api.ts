@@ -4,7 +4,20 @@
  */
 import type { Risk } from '@/lib/risk';
 
-export type Session = { serverUrl: string; token: string };
+export type Session = {
+  serverUrl: string;
+  token: string;
+  /** 登录的是谁（用户名）。只用来给本机缓存分区；老版本存下来的登录信息里没有，启动时补上 */
+  user?: string;
+};
+
+/**
+ * 本机缓存按「哪台服务器上的哪个人」分开：同一台手机先后登录两个账号，后一个人读不到前一个人
+ * 缓存里的名单和价值区。还不知道用户名时（老版本留下的登录信息）只按服务器分。
+ */
+export function cacheScope(s: Pick<Session, 'serverUrl' | 'user'>): string {
+  return s.user ? `${s.serverUrl}#${s.user}` : s.serverUrl;
+}
 
 export type StateCode =
   | 'UPTREND'
@@ -133,6 +146,8 @@ export type AdminUser = {
   /** 登记了推送的设备数 */
   devices: number;
   has_password: boolean;
+  /** 停用了：登录不了，数据留着。老服务器没有这个字段（也就没有停用和删除） */
+  disabled?: boolean;
   /** 是不是正在看的这个管理员自己 */
   me: boolean;
 };
@@ -141,13 +156,51 @@ export type AdminUsers = { users: AdminUser[]; token_idle_days: number };
 
 export type ResetCode = { code: string; name: string; minutes: number };
 
+/** 一台登录着的设备（一个 token）。服务器不知道设备型号，只有时间；时间是 Unix 秒 */
+export type LoginSession = {
+  /** token 摘要的前 12 位，只用来指明退出哪一台 */
+  id: string;
+  created: number;
+  /** 最近一次用的时间，一小时最多刷新一次；刚登录还没用过是 null */
+  last_used: number | null;
+  /** 发请求的这一台 */
+  current: boolean;
+};
+
 export type Me = {
   user: User;
   scan: ScanMeta | null;
   default_zones: boolean;
 };
 
-export type NotifyPrefs = { state: boolean; filing: boolean; insider: boolean; calendar: boolean };
+export type NotifyPrefs = {
+  state: boolean;
+  filing: boolean;
+  insider: boolean;
+  calendar: boolean;
+  /** 盘中按实时价进入 / 跌破价值区就提醒（不等扫描）。老服务器没有这一项 */
+  zone_live?: boolean;
+};
+
+/** 价格提醒：涨到（above）或跌到（below）某个价时推一条。触发一次就停，可以重新开启 */
+export type PriceAlert = {
+  id: number | string;
+  ticker: string;
+  kind: 'above' | 'below';
+  price: number;
+  /** Unix 秒 */
+  created: number;
+  /** 触发的时间；还等着是 null */
+  triggered_at: number | null;
+};
+
+export type Alerts = {
+  alerts: PriceAlert[];
+  /** 一个账号最多设几个 */
+  max: number;
+  /** 服务器有没有开价格提醒 */
+  server_enabled: boolean;
+};
 
 /** 静音时段：start / end 是 tz 那个时区的 HH:MM，start 晚于 end 就是跨午夜 */
 export type Quiet = { start: string; end: string; tz: string };
@@ -155,6 +208,8 @@ export type Quiet = { start: string; end: string; tz: string };
 export type Notify = {
   /** 服务器有没有开推送轮询（MOBILE_PUSH） */
   server_enabled: boolean;
+  /** 服务器有没有开盘中提醒（价格提醒、盘中进出价值区）。老服务器没有这个字段 */
+  alerts_enabled?: boolean;
   /** 这个账号登记了几台设备 */
   devices: number;
   prefs: NotifyPrefs;
@@ -175,9 +230,18 @@ export type FeedItem = {
   detail: string | null;
   tier: Tier;
   url: string | null;
+  /** 这件事第一次出现的那份扫描的时间（Unix 秒）。只有带历史的服务器给 */
+  ts?: number;
 };
 
-export type Feed = { scan: ScanMeta | null; items: FeedItem[] };
+export type Feed = {
+  scan: ScanMeta | null;
+  items: FeedItem[];
+  /** 这份动态包含最近几天的扫描。老服务器没有这个字段：只有最近一份扫描 */
+  history_days?: number;
+  /** 算进来的最早一份扫描的时间（Unix 秒）；一份都没有是 null */
+  history_from?: number | null;
+};
 
 export type Valuation = {
   asof?: string | null;
@@ -404,6 +468,17 @@ export type F13 = {
   actions: F13Action[];
 };
 
+/** 按公司名或代码搜到的一只 */
+export type CompanyHit = { ticker: string; name: string | null };
+
+export type CompanySearch = {
+  results: CompanyHit[];
+  /** false = 服务器的公司表还没加载，搜不到不代表没有 */
+  table_loaded: boolean;
+  /** false = 服务器是老版本，没有搜索接口 */
+  supported: boolean;
+};
+
 export type Company = {
   ticker: string;
   name: string | null;
@@ -508,4 +583,22 @@ export async function request<T>(
     throw new ApiError(res.status, detail, code);
   }
   return (await res.json()) as T;
+}
+
+/**
+ * 先试新接口；服务器还没有它（404 / 405，老版本的服务器）就退回老的那个请求。
+ * 别的错（密码不对、限流、没网）照常抛，不退回。
+ */
+export async function requestOrOld<T>(
+  session: Session,
+  next: { path: string; init: Parameters<typeof request>[2] },
+  old: { path: string; init: Parameters<typeof request>[2] },
+): Promise<T> {
+  try {
+    return await request<T>(session, next.path, next.init);
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 404 || e.status === 405))
+      return request<T>(session, old.path, old.init);
+    throw e;
+  }
 }

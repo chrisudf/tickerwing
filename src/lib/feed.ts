@@ -47,3 +47,29 @@ export function sectionLabel(date: string, today: string | null | undefined): st
   if (n === -1) return `${date} · 昨天`;
   return `${date} · ${-n} 天前`;
 }
+
+/** 动态页顶上的类别筛选。和设置页「通知」的四类是同一套分法 */
+export type FeedFilter = 'all' | 'state' | 'filing' | 'insider' | 'calendar';
+
+export const FEED_FILTERS: { key: FeedFilter; label: string }[] = [
+  { key: 'all', label: '全部' },
+  { key: 'state', label: '状态和价值区' },
+  { key: 'filing', label: '申报' },
+  { key: 'insider', label: '内部人' },
+  { key: 'calendar', label: '日历' },
+];
+
+const FILTER_OF: Record<FeedItem['kind'], FeedFilter> = {
+  stop: 'state',
+  state: 'state',
+  floor: 'state',
+  filing: 'filing',
+  insider: 'insider',
+  earnings: 'calendar',
+  exdiv: 'calendar',
+};
+
+/** 只留某一类；以后服务器加了这里不认识的 kind，只在「全部」里出现 */
+export function filterFeed(items: FeedItem[], filter: FeedFilter): FeedItem[] {
+  return filter === 'all' ? items : items.filter((i) => FILTER_OF[i.kind] === filter);
+}

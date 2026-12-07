@@ -2,9 +2,16 @@ import { describe, expect, test } from '@jest/globals';
 import { render, screen } from '@testing-library/react-native';
 import { Text } from 'react-native';
 
-import { KeyboardAvoid, keyboardOverlap, scrollNeeded } from '@/components/keyboard';
+import { KeyboardAvoid, keyboardOverlap, keyboardTopInWindow, scrollNeeded } from '@/components/keyboard';
 
 describe('给键盘让位', () => {
+  test('键盘上沿换成窗口坐标：窗口比屏幕矮（Expo Go）减状态栏，铺满全屏的包不减', () => {
+    // 模拟器 Expo Go 实测：屏幕 914.3、窗口 840、状态栏 50.3、键盘 screenY 622.1
+    expect(keyboardTopInWindow(622.1, { height: 914.3 }, { height: 840 }, 50.3)).toBeCloseTo(571.8);
+    expect(keyboardTopInWindow(622.1, { height: 914.3 }, { height: 914.3 }, 50.3)).toBeCloseTo(622.1);
+    expect(keyboardTopInWindow(622.1, { height: 914.3 }, { height: 840 }, undefined)).toBeCloseTo(622.1);
+  });
+
   test('被盖住的高度 = 这一层的下沿 - 键盘上沿，没盖住是 0', () => {
     // 铺满全屏（安卓 15 edge-to-edge）：整屏 915 高，键盘上沿在 600
     expect(keyboardOverlap({ y: 0, height: 915 }, 600)).toBe(315);
