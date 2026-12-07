@@ -27,8 +27,20 @@ import { useEarnings } from '@/lib/queries';
  * 那时有内容也会被挡掉。ETF、指数、没开这个功能的服务器回来的是空的，这里什么都不画。
  */
 export function EarningsCard({ ticker }: { ticker: string }) {
-  const { data } = useEarnings(ticker);
+  const { data, error } = useEarnings(ticker);
+  // 404（老服务器）已经在 useEarnings 里变成 null；别的失败（超时、500）要说出来，
+  // 不然和「这只票没有财报内容」看起来一样
+  if (error && data === undefined) return <EarningsError message={error.message} />;
   return <EarningsView data={data} />;
+}
+
+export function EarningsError({ message }: { message?: string }) {
+  return (
+    <Card>
+      <SectionTitle>财报速看</SectionTitle>
+      <T color="textSecondary">{message || '读取失败'}</T>
+    </Card>
+  );
 }
 
 /** 不带取数的那一半，好测。 */

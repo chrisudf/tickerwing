@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 import { Linking } from 'react-native';
 
 import { EarningsAdminCard } from '@/components/earnings-admin';
-import { EarningsView } from '@/components/earnings-brief';
+import { EarningsCard, EarningsView } from '@/components/earnings-brief';
 import type { AdminEarnings, AdminEarningsRow, Brief, Earnings } from '@/lib/api';
 
 const EXHIBIT = 'https://www.sec.gov/Archives/edgar/data/1045810/000104581026000088/q3fy27pr.htm';
@@ -174,12 +174,13 @@ describe('财报速看卡片', () => {
 });
 
 // 管理页那一块：查询换成替身（jest 只许替身引用名字以 mock 开头的外部变量）
-let mockStatus: { data: AdminEarnings | null | undefined } = { data: undefined };
+let mockStatus: { data: AdminEarnings | null | undefined; error?: Error | null } = { data: undefined };
+let mockEarnings: { data: Earnings | null | undefined; error?: Error | null } = { data: undefined };
 const mockRun = { mutate: jest.fn(), isPending: false, error: null as Error | null, data: undefined as unknown };
 jest.mock('@/lib/queries', () => ({
   useAdminEarnings: () => mockStatus,
   useRunEarnings: () => mockRun,
-  useEarnings: () => ({ data: undefined }),
+  useEarnings: () => mockEarnings,
 }));
 
 const ROW: AdminEarningsRow = {
@@ -224,6 +225,12 @@ describe('管理页的财报速看', () => {
     mockStatus = { data: null };
     await render(<EarningsAdminCard />);
     expect(screen.toJSON()).toBeNull();
+  });
+
+  test('读取失败（不是 404）：说出来，不整块消失', async () => {
+    mockStatus = { data: undefined, error: new Error('服务器出错（500）') };
+    await render(<EarningsAdminCard />);
+    expect(screen.getByText('服务器出错（500）')).toBeTruthy();
   });
 
   test('状态：在不在跑、配的哪家模型、最近处理的', async () => {
@@ -283,5 +290,19 @@ describe('管理页的财报速看', () => {
     expect(screen.getByText('OpenAI · gpt-x · 进 21,500 / 出 3,200 token')).toBeTruthy();
     expect(screen.getByText('先试的 anthropic claude-opus-5-5 没成：超时')).toBeTruthy();
     expect(screen.getByText('1 项和原文对不上，没用：本期 GAAP 摊薄 EPS')).toBeTruthy();
+  });
+});
+
+describe('个股页卡片取数失败', () => {
+  test('超时、500 这类失败显示出来；老服务器（null）和还没读到（undefined）不显示', async () => {
+    mockEarnings = { data: undefined, error: new Error('请求超时') };
+    await render(<EarningsCard ticker="NVDA" />);
+    expect(screen.getByText('请求超时')).toBeTruthy();
+    mockEarnings = { data: null, error: null };
+    await render(<EarningsCard ticker="NVDA" />);
+    expect(screen.toJSON()).toBeNull();
+    mockEarnings = { data: undefined, error: null };
+    await render(<EarningsCard ticker="NVDA" />);
+    expect(screen.toJSON()).toBeNull();
   });
 });

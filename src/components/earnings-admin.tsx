@@ -19,6 +19,14 @@ export function EarningsAdminCard() {
   const status = useAdminEarnings();
   const run = useRunEarnings();
   const [ticker, setTicker] = useState('');
+  // 读取失败（不是老服务器的 404，那个已经是 null）：说出来，不要整块消失
+  if (status.error && status.data === undefined)
+    return (
+      <Card>
+        <SectionTitle>财报速看</SectionTitle>
+        <T color="textSecondary">{status.error.message || '读取失败'}</T>
+      </Card>
+    );
   if (!status.data) return null; // 还没读到，或者老服务器没有这个功能
   const data = status.data;
   const symbol = cleanTicker(ticker);
