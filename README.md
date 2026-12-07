@@ -283,6 +283,10 @@ npx expo-doctor
 合并到 main 不打包。要出包时在 main 上推一个 `build-YYYYMMDD-N` tag，GitHub Actions 打 APK
 （约 20 分钟）并建一个预发布 Release，APK 附在里面。
 
+正式密钥签的构建（tag、main 上手动 Run workflow）同时出一份 **AAB**，在 Actions 那次运行的 artifact `aab` 里
+（保留 30 天，不进 Release）：Google Play 只收 AAB。它和 APK 是同一次构建、同一把密钥、同一个 versionCode，
+只含 arm64。用法见下面「上架」。
+
 **签名**：tag 构建和在 main 上手动 Run workflow 用正式密钥签（`scripts/release-signing.js` 在 prebuild 之后把
 release 的签名改成从环境变量读）。密钥在仓库 Secrets 里：`ANDROID_KEYSTORE_BASE64`（PKCS12 文件的
 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。PR 构建和别的分支手动跑不碰密钥，照旧用公开的 debug 密钥
@@ -442,6 +446,53 @@ Jan '23 $0.17。查了 25 家，拆过股的 17 家都有这个问题。
     （`eas credentials -p android` → Google Service Account → Push Notifications (FCM V1)）。
     原件在 `.dev/`，不进仓库。
 - 服务器：环境变量 `MOBILE_PUSH=1` 才会发推送（见后端 `docs/mobile-api.md`）。
+
+## 上架
+
+两家商店各自的流程、费用和这个 app 的卡点不在这里（行情授权、AFSL 这些不是代码）。这一节只记仓库里
+为上架做了什么、还差什么。
+
+**已经在仓库里的**
+
+- `app.json` 的 `ios.bundleIdentifier` 是 `com.chrisudf.tickerwing`（和安卓包名相同）。**第一次传到
+  App Store Connect 之后就不能改了**，要换名字趁现在。
+- `ios.privacyManifests`：app 级的隐私清单（PrivacyInfo.xcprivacy），四类「要说明理由的系统接口」是把
+  依赖里各个库自己声明的并起来的（UserDefaults、文件时间戳、开机时间、磁盘空间）。升级 Expo / RN 或加了
+  原生库以后，用 `find node_modules -name PrivacyInfo.xcprivacy` 再对一遍。
+- `expo-secure-store` 关掉了默认带的 Face ID 权限说明（app 不用生物识别，留着审核会问）。
+- 隐私政策链接：登录页最下面和设置 → 关于各一个，打开服务器上的 `/api/m/legal/privacy`
+  （`src/lib/legal.ts`、`src/components/privacy-link.tsx`）。两家商店都要求 app 里点得到。
+- iOS 上不显示 Google 登录（`src/lib/google.ts` 的 `googleEnabledOn`）。原因见下面。
+- 安卓 CI 出 AAB（见「出安卓包」）。
+
+**iOS 上的 Google 登录为什么关着、怎么打开**
+
+App Store 审核指南 4.8：app 里有第三方登录，就必须同时提供 Sign in with Apple 或同等的选项。现在没有；
+而且插件没配 iOS 的 URL scheme，按钮显示出来一点就失败。所以 iOS 包里先不显示，只留用户名密码。
+要打开得三样都做完：
+
+1. Google Cloud 项目 `tickerwing` 里建 iOS 客户端，`app.json` 里把插件写成
+   `["@react-native-google-signin/google-signin", { "iosUrlScheme": "com.googleusercontent.apps.…" }]`。
+2. 做 Sign in with Apple：app 用 `expo-apple-authentication`（`app.json` 加 `ios.usesAppleSignIn: true`），
+   服务器加一个验 Apple ID token 的登录接口（和 `mobile_google.py` 同一个路数），隐私政策补一条。
+3. 出 iOS 包时设环境变量 `EXPO_PUBLIC_GOOGLE_IOS=1`。
+
+**还差的，都要账号**
+
+- Apple Developer Program（US$99/年）。之后：`eas credentials -p ios` 生成证书和 APNs 密钥（iOS 推送走 Expo，
+  服务器不用改）；App Store Connect 建 app；`eas.json` 的 `submit.production` 填 `ascAppId`；
+  `eas build -p ios --profile production` + `eas submit -p ios`。**iOS 包一次都没出过**，只验证过原生工程能生成。
+- Google Play Console（US$25 一次性）。个人账号要先做封闭测试：至少 12 个测试者连续 14 天保持加入。
+  上传 CI 出的 AAB。签名二选一：
+  - 把现有 keystore 上传给 Play 当应用签名密钥：已经装了 APK 的人能直接升级，Google 登录不用动。
+  - 让 Play 自己生成：已经装 APK 的人要卸载重装一次，还要把 Play 那把证书的 SHA-1 加成一个新的
+    Android 客户端，否则 Google 登录报 DEVELOPER_ERROR。
+- 服务器设 `MOBILE_CONTACT_EMAIL`（介绍页、隐私政策、删号说明里的联系邮箱）。商店要填的三个链接：
+  隐私政策 `/api/m/legal/privacy`；Support URL `/api/m/legal`；Play「数据安全」的删号链接 `/api/m/legal/delete`。
+- 给审核员的测试账号：注册要邀请码，审核备注里要给一组能登录的用户名密码。
+- 商店素材：手机截图；Play 另要 512×512 图标和 1024×500 宣传图。仓库里没有。
+- App Store Connect 的隐私问卷按隐私政策填：邮箱（可选，账号功能）、用户名、推送用的设备标识；
+  都不用于追踪，不给第三方做广告。
 
 ## 验证到哪一步
 

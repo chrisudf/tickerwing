@@ -110,3 +110,15 @@ describe('邮箱注册', () => {
     expect(screen.getByLabelText('发验证码到邮箱')).toBeTruthy();
   });
 });
+
+describe('隐私政策', () => {
+  test('注册页上点得到；服务器地址还没填时不显示', async () => {
+    mockConfig = { google_client_id: null, mail: false };
+    await render(<LoginScreen />);
+    expect(screen.queryByLabelText('隐私政策')).toBeNull();
+    await fireEvent.changeText(screen.getByLabelText('服务器地址'), SERVER);
+    expect(screen.getByLabelText('隐私政策')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('有邀请码？注册'));
+    expect(screen.getByLabelText('隐私政策')).toBeTruthy();
+  });
+});

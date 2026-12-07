@@ -13,6 +13,7 @@ import {
 
 import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { PasswordInput } from '@/components/password-input';
+import { PrivacyLink } from '@/components/privacy-link';
 import { TabScreen, useTabScreenPadding } from '@/components/screen';
 import { TimeField } from '@/components/time-field';
 import { Button, Card, Divider, SectionTitle, T } from '@/components/ui';
@@ -147,6 +148,7 @@ export default function SettingsScreen() {
                 '盘前、盘中、盘后跟着更新，可能有几秒到几分钟的延迟，不能当下单依据。' +
                 '状态标签、价值区判断、PE 和提醒按每天开盘后、收盘前的两次扫描算，不随现价实时变。'}
             </T>
+            <PrivacyLink serverUrl={session?.serverUrl} />
           </Card>
 
           <View style={styles.signOut}>

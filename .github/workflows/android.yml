@@ -8,6 +8,8 @@ name: Android APK
 # 这几样文件合并到 main 时也会跑一次，但只为写缓存（Gradle + ccache），不出包、不签名、不传 APK：
 # 缓存只有 main 上的构建能写，tag / PR / 手动构建只读它（PR 代码写不进缓存，污染不了正式包）。
 # 稳定后再加 v* 正式版本 tag（用 tag 设 versionName）。
+# 正式密钥签的构建（build-* tag、main 上手动跑）另出一份 AAB，在 artifact "aab" 里：Google Play 只收 AAB，
+# 不收 APK。它不进 GitHub Release（手机装不了 AAB），要上传 Play 时从 Actions 页面下载。
 on:
   push:
     tags: ['build-*']
@@ -64,6 +66,8 @@ jobs:
       # （12/04 实测跨次命中 8/340），改按编译器内容认
       CCACHE_COMPILERCHECK: content
       SIGN: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/build-')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+      # 正式签名时多打一份 AAB（给 Google Play）。debug 密钥签的 AAB 传不上 Play，不打
+      GRADLE_TASKS: ${{ ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/build-')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && 'assembleRelease bundleRelease' || 'assembleRelease' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -148,7 +152,7 @@ jobs:
         run: sed -i -E "s/versionCode [0-9]+/versionCode ${{ github.run_number }}/" android/app/build.gradle
 
       # 默认只打真机 arm64；--build-cache 复用 Java/Kotlin 等任务的输出
-      - name: Gradle assembleRelease
+      - name: Gradle build
         working-directory: android
         env:
           TW_KEYSTORE_PASSWORD: ${{ env.SIGN == 'true' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
@@ -159,7 +163,7 @@ jobs:
         run: |
           for i in 1 2 3; do
             set +e
-            ./gradlew assembleRelease --no-daemon --build-cache -PreactNativeArchitectures=$ABIS 2>&1 | tee gradle.log
+            ./gradlew $GRADLE_TASKS --no-daemon --build-cache -PreactNativeArchitectures=$ABIS 2>&1 | tee gradle.log
             rc=${PIPESTATUS[0]}
             set -e
             [ "$rc" -eq 0 ] && exit 0
@@ -200,6 +204,31 @@ jobs:
           name: apk
           path: ${{ steps.apk.outputs.name }}
           retention-days: ${{ github.ref_type == 'tag' && 1 || 14 }}
+          if-no-files-found: error
+
+      # 给 Google Play 的 AAB：和 APK 同一次构建、同一把密钥、同一个 versionCode。
+      # jarsigner 验一遍签名并把证书指纹打在日志里（apksigner 不认 AAB）
+      - name: Rename AAB
+        if: env.SIGN == 'true'
+        id: aab
+        run: |
+          src=android/app/build/outputs/bundle/release/app-release.aab
+          keytool -printcert -jarfile "$src" | grep -E "SHA256|Owner"
+          jarsigner -verify "$src" | grep -q "jar verified" || { echo "::error::AAB 签名验证不过"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            name="tickerwing-${GITHUB_REF_NAME}.aab"
+          else
+            name="tickerwing-${{ github.run_number }}-${GITHUB_SHA::7}.aab"
+          fi
+          mv "$src" "$name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.SIGN == 'true'
+        with:
+          name: aab
+          path: ${{ steps.aab.outputs.name }}
+          retention-days: 30
           if-no-files-found: error
 
   release:

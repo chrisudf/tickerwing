@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { KeyboardAvoid, KeyboardTextInput } from '@/components/keyboard';
 import { PasswordInput } from '@/components/password-input';
+import { PrivacyLink } from '@/components/privacy-link';
 import { Button, T } from '@/components/ui';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -398,6 +399,8 @@ export default function LoginScreen() {
           ) : (
             <View style={styles.links}>{link('返回登录', () => switchTo('password'))}</View>
           )}
+          {/* 注册前就要能看到隐私政策（两家应用商店都这么要求） */}
+          <PrivacyLink serverUrl={serverUrl} />
         </ScrollView>
       </KeyboardAvoid>
     </SafeAreaView>

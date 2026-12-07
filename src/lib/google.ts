@@ -4,6 +4,8 @@
  * 原生模块只在自己打的包（CI 的 APK、本机 prebuild）里有；Expo Go 里没有，
  * 这时 googleAvailable() 为 false，登录页和设置页不显示 Google 按钮。
  * webClientId 来自服务器的 /auth/config（服务器没开 Google 登录就是 null）。
+ *
+ * iOS 上默认关着（googleEnabledOn），按钮不显示。
  */
 import { Platform } from 'react-native';
 
@@ -11,15 +13,30 @@ type GoogleModule = typeof import('@react-native-google-signin/google-signin');
 
 let cached: GoogleModule | null | undefined;
 
+/**
+ * 这个平台上给不给用 Google 登录。网页版没有原生模块；iOS 默认不给，两个原因：
+ *   - app.json 里插件没传 iosUrlScheme：原生模块在包里，按钮会显示，但一点就失败；
+ *   - App Store 的规定（审核指南 4.8）：app 里有第三方登录，就必须同时提供 Sign in with Apple
+ *     或同等的选项，现在没有。
+ * 两样都做好以后，出 iOS 包时设 EXPO_PUBLIC_GOOGLE_IOS=1 打开（步骤见 README「上架」）。
+ * 参数只为了好测（EXPO_PUBLIC_* 要写成完整的 process.env.XXX，打包时才会被换成字面量）。
+ */
+export function googleEnabledOn(
+  os: string = Platform.OS,
+  iosFlag: string | undefined = process.env.EXPO_PUBLIC_GOOGLE_IOS,
+): boolean {
+  if (os === 'web') return false;
+  return os !== 'ios' || iosFlag === '1';
+}
+
 function load(): GoogleModule | null {
   if (cached === undefined) {
     try {
       // 静态 import 在 Expo Go 里加载就会抛（找不到原生模块），所以按需 require 并兜住
-      cached =
-        Platform.OS === 'web'
-          ? null
-          : // eslint-disable-next-line @typescript-eslint/no-require-imports
-            (require('@react-native-google-signin/google-signin') as GoogleModule);
+      cached = googleEnabledOn()
+        ? // eslint-disable-next-line @typescript-eslint/no-require-imports
+          (require('@react-native-google-signin/google-signin') as GoogleModule)
+        : null;
     } catch {
       cached = null;
     }
