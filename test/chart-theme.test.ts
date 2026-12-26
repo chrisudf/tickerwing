@@ -10,6 +10,7 @@ import {
   perShare,
   seriesColor,
   usd,
+  usdShort,
 } from '@/lib/chart-theme';
 
 // ECharts 的配置类型很宽，测试里按普通对象读
@@ -26,6 +27,28 @@ describe('数字缩写', () => {
     expect(usd(0)).toBe('$0');
     expect(usd(-178_000_000)).toBe('−$178M'); // 负号是真正的减号，不是连字符
     expect(usd(null)).toBe('—');
+  });
+
+  test('金额进位到下一个单位，不出现 $1000K', () => {
+    expect(usd(999.6)).toBe('$1.0K');
+    expect(usd(999_949)).toBe('$999.9K');
+    expect(usd(999_960)).toBe('$1.0M');
+    expect(usd(999_499_999)).toBe('$999M');
+    expect(usd(999_600_000)).toBe('$1.0B');
+    expect(usd(999_960_000_000)).toBe('$1.00T');
+    expect(usd(-999_960)).toBe('−$1.0M');
+  });
+
+  test('内部人买入合计：和后端 usd_short 一样', () => {
+    expect(usdShort(999)).toBe('$999');
+    expect(usdShort(25_100)).toBe('$25K'); // 以前是 $0.0M
+    expect(usdShort(999_499)).toBe('$999K');
+    expect(usdShort(999_500)).toBe('$1.0M');
+    expect(usdShort(2_500_000)).toBe('$2.5M');
+    expect(usdShort(999_499_999)).toBe('$999.5M');
+    expect(usdShort(999_500_000)).toBe('$1.00B');
+    expect(usdShort(1_250_000_000)).toBe('$1.25B');
+    expect(usdShort(null)).toBe('—');
   });
 
   test('比率和每股', () => {

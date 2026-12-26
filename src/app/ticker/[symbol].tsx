@@ -22,6 +22,7 @@ import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { useTheme } from '@/hooks/use-theme';
 import { alertDistance, alertKind, alertLabel, alertStatus, sortAlerts } from '@/lib/alerts';
 import type { Card as CardData, FilingEvent, Tier } from '@/lib/api';
+import { usdShort } from '@/lib/chart-theme';
 import { confirm } from '@/lib/confirm';
 import {
   bandText,
@@ -809,10 +810,10 @@ function EventsCard({ card }: { card: CardData }) {
   );
 }
 
-function InsiderCard({ card }: { card: CardData }) {
+export function InsiderCard({ card }: { card: CardData }) {
   const ins = card.insider;
   // 公司才有 Form 4；ETF、指数（SEC 的公司表里查不到名字）不给入口
-  if (!card.row.name && !ins) return null;
+  if (!card.row.name && !ins && !card.insider_error) return null;
   return (
     <Card>
       <SectionTitle
@@ -827,11 +828,12 @@ function InsiderCard({ card }: { card: CardData }) {
         }>
         内部人交易{ins?.window_days ? ` · 近 ${ins.window_days} 天买入` : ''}
       </SectionTitle>
+      {card.insider_error ? <T color="textSecondary">这次没取到：{card.insider_error}</T> : null}
       {ins ? (
         <>
           <View style={styles.stats}>
             <Stat label="人数" value={String(ins.n_buyers ?? '—')} />
-            <Stat label="合计" value={ins.value != null ? `$${(ins.value / 1e6).toFixed(1)}M` : '—'} />
+            <Stat label="合计" value={usdShort(ins.value)} />
             <Stat label="均价" value={price(ins.avg_price)} />
           </View>
           {ins.cluster ? (
@@ -845,7 +847,7 @@ function InsiderCard({ card }: { card: CardData }) {
             </T>
           ) : null}
         </>
-      ) : (
+      ) : card.insider_error ? null : (
         <T color="textSecondary">最近一份扫描里没有公开市场买入。卖出、授予、行权在「全部交易」里。</T>
       )}
     </Card>
