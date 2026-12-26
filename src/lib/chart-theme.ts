@@ -35,16 +35,34 @@ export const MAX_SERIES = SERIES.light.length;
 // 数字
 // ---------------------------------------------------------------------------
 
-/** 金额自动缩写：$96.2B / $850M / $12.3K。负数前面是减号。 */
+/**
+ * 金额自动缩写：$96.2B / $850M / $12.3K。负数前面是减号。
+ * 按四舍五入之后的数选单位：999,960 是 $1.0M，不是 $1000.0K。
+ */
 export function usd(v: number | null | undefined, digits = 1): string {
   if (v == null) return '—';
   const a = Math.abs(v);
   const sign = v < 0 ? '−' : '';
-  if (a >= 1e12) return `${sign}$${(a / 1e12).toFixed(2)}T`;
-  if (a >= 1e9) return `${sign}$${(a / 1e9).toFixed(digits)}B`;
-  if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(a >= 1e8 ? 0 : digits)}M`;
-  if (a >= 1e3) return `${sign}$${(a / 1e3).toFixed(digits)}K`;
-  return `${sign}$${a.toFixed(0)}`;
+  const n = a.toFixed(0);
+  const k = (a / 1e3).toFixed(digits);
+  const m = (a / 1e6).toFixed(a >= 1e8 ? 0 : digits);
+  const b = (a / 1e9).toFixed(digits);
+  if (Number(b) >= 1000) return `${sign}$${(a / 1e12).toFixed(2)}T`;
+  if (Number(m) >= 1000) return `${sign}$${b}B`;
+  if (Number(k) >= 1000) return `${sign}$${m}M`;
+  if (Number(n) >= 1000) return `${sign}$${k}K`;
+  return `${sign}$${n}`;
+}
+
+/**
+ * 内部人买入合计：$25K / $2.5M / $1.25B。和后端 app/mobile/context.py 的 usd_short 同一套规则，
+ * 推送、动态和卡片上的同一笔钱要写得一样；那边改了这里跟着改。
+ */
+export function usdShort(v: number | null | undefined): string {
+  if (v == null) return '—';
+  if (v >= 999_500_000) return `$${(v / 1e9).toFixed(2)}B`;
+  if (v >= 999_500) return `$${(v / 1e6).toFixed(1)}M`;
+  return v >= 1000 ? `$${(v / 1e3).toFixed(0)}K` : `$${v.toFixed(0)}`;
 }
 
 /** 坐标轴刻度：整条轴用同一个单位，不带小数的尽量不带。 */

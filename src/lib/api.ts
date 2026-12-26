@@ -445,6 +445,8 @@ export type Card = {
     cluster: boolean | null;
     window_days: number | null;
   } | null;
+  /** 内部人这次没查或没查成时的说明；真没有买入时是 null。旧服务器没有这个字段 */
+  insider_error?: string | null;
   vp: Partial<Record<'3M' | '6M' | '12M', VolumeProfile>> | null;
 };
 
