@@ -8,6 +8,7 @@ import {
   StyleSheet,
   Text,
   View,
+  type LayoutChangeEvent,
   type StyleProp,
   type TextProps,
   type ViewStyle,
@@ -39,10 +40,20 @@ export function T({
   return <Text style={[text[variant], { color: theme[color] }, style]} {...rest} />;
 }
 
-export function Card({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+export function Card({
+  children,
+  style,
+  onLayout,
+}: {
+  children: ReactNode;
+  style?: StyleProp<ViewStyle>;
+  onLayout?: (e: LayoutChangeEvent) => void;
+}) {
   const theme = useTheme();
   return (
-    <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }, style]}>
+    <View
+      onLayout={onLayout}
+      style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }, style]}>
       {children}
     </View>
   );

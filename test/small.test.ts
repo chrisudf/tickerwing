@@ -6,7 +6,7 @@ import { zoneBarPosition } from '@/components/zone-bar';
 import { Colors, themeFor } from '@/constants/theme';
 import { cacheScope } from '@/lib/api';
 import { forgetPushToken, registeredToken } from '@/lib/device';
-import { notificationUrl, safeTarget } from '@/lib/push';
+import { notificationLink, safeTarget } from '@/lib/push';
 import { QUOTES_KEY, shouldPersistQuery } from '@/lib/queries';
 import { parseSession } from '@/lib/session';
 
@@ -84,12 +84,31 @@ describe('点通知跳到哪', () => {
     }
   });
 
-  test('跳转地址：Expo 的在 data.url，Firebase 直发的可能只在 dataString', () => {
-    expect(notificationUrl({ data: { url: '/feed' } })).toBe('/feed');
-    expect(notificationUrl({ data: {}, dataString: '{"url":"/ticker/NVDA"}' })).toBe('/ticker/NVDA');
-    expect(notificationUrl({ data: { url: '/feed' }, dataString: '{"url":"/x"}' })).toBe('/feed');
+  test('focus 只认 brief；不认识的照常打开页面，不能因此不跳', () => {
+    expect(safeTarget('/ticker/COST', 'brief')).toEqual({
+      pathname: '/ticker/[symbol]',
+      params: { symbol: 'COST', focus: 'brief' },
+    });
+    for (const focus of ['valuation', '', null, undefined, 1, { a: 1 }]) {
+      expect(safeTarget('/ticker/COST', focus)).toEqual({ pathname: '/ticker/[symbol]', params: { symbol: 'COST' } });
+    }
+    expect(safeTarget('/feed', 'brief')).toBe('/feed');
+    expect(safeTarget('https://evil.example/', 'brief')).toBeNull();
+  });
+
+  test('跳转地址：Expo 的在 data，Firebase 直发的可能只在 dataString', () => {
+    expect(notificationLink({ data: { url: '/feed' } }).url).toBe('/feed');
+    expect(notificationLink({ data: { url: '/ticker/COST', focus: 'brief' } })).toEqual({
+      url: '/ticker/COST',
+      focus: 'brief',
+    });
+    expect(notificationLink({ data: {}, dataString: '{"url":"/ticker/COST","focus":"brief"}' })).toEqual({
+      url: '/ticker/COST',
+      focus: 'brief',
+    });
+    expect(notificationLink({ data: { url: '/feed' }, dataString: '{"url":"/x"}' }).url).toBe('/feed');
     for (const c of [undefined, {}, { data: null }, { dataString: 'not json' }, { dataString: 'null' }]) {
-      expect(notificationUrl(c)).toBeUndefined();
+      expect(notificationLink(c).url).toBeUndefined();
     }
   });
 });

@@ -51,6 +51,7 @@ import {
   useToggleWatchlist,
 } from '@/lib/queries';
 import { RISK_HELP, riskView } from '@/lib/risk';
+import { useScrollToCard } from '@/lib/scroll-focus';
 import { stateView } from '@/lib/state';
 import { useQuoteStream } from '@/lib/stream';
 
@@ -77,7 +78,7 @@ function useLiveRow(card: CardData | undefined, ticker: string): LiveRow | null 
 }
 
 export default function TickerScreen() {
-  const { symbol } = useLocalSearchParams<{ symbol: string }>();
+  const { symbol, focus } = useLocalSearchParams<{ symbol: string; focus?: string }>();
   const ticker = (symbol ?? '').toUpperCase();
   const theme = useTheme();
   const router = useRouter();
@@ -87,6 +88,8 @@ export default function TickerScreen() {
   const row = useLiveRow(data, ticker);
   const [showTitle, setShowTitle] = useState(false);
   const scrollRef = useRef<ScrollViewInstance>(null);
+  // 点「财报速看」的通知进来：直接滚到那张卡片
+  const brief = useScrollToCard(scrollRef, focus === 'brief');
 
   const close = () => router.replace('/');
   const canGoBack = useCanGoBack();
@@ -126,6 +129,8 @@ export default function TickerScreen() {
             contentContainerStyle={styles.content}
             keyboardShouldPersistTaps="handled"
             scrollEventThrottle={32}
+            onTouchStart={brief.stop}
+            onContentSizeChange={brief.onContentSizeChange}
             onScroll={(e) => {
               const past = e.nativeEvent.contentOffset.y > TITLE_AFTER_Y;
               if (past !== showTitle) setShowTitle(past);
@@ -142,7 +147,7 @@ export default function TickerScreen() {
             <RiskCard card={data} />
             <ValuationCard card={data} />
             {/* 没有内容（ETF、指数、服务器没开）时这张卡片自己不显示 */}
-            <EarningsCard ticker={ticker} />
+            <EarningsCard ticker={ticker} onLayout={brief.onCardLayout} />
             <Link href={{ pathname: '/financials/[symbol]', params: { symbol: ticker } }} asChild>
               <Pressable accessibilityRole="button" accessibilityLabel={`${ticker} 财务图表`}>
                 <Card style={styles.linkCard}>

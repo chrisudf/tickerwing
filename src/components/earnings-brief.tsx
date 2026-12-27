@@ -3,7 +3,7 @@
  * 还没出财报时显示下次财报前的预期。数字和判定都是服务器给的，这里只管摆。
  */
 import { useState } from 'react';
-import { Linking, Pressable, StyleSheet, View } from 'react-native';
+import { Linking, Pressable, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 
 import { Card, Divider, SectionTitle, T } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
@@ -22,21 +22,23 @@ import {
 import { todayET } from '@/lib/feed';
 import { useEarnings } from '@/lib/queries';
 
+type OnLayout = (e: LayoutChangeEvent) => void;
+
 /**
  * 每只票都问一次（服务器只读存好的文件，很快）。不按「是不是公司」先筛：公司名表偶尔取不到，
  * 那时有内容也会被挡掉。ETF、指数、没开这个功能的服务器回来的是空的，这里什么都不画。
  */
-export function EarningsCard({ ticker }: { ticker: string }) {
+export function EarningsCard({ ticker, onLayout }: { ticker: string; onLayout?: OnLayout }) {
   const { data, error } = useEarnings(ticker);
   // 404（老服务器）已经在 useEarnings 里变成 null；别的失败（超时、500）要说出来，
   // 不然和「这只票没有财报内容」看起来一样
-  if (error && data === undefined) return <EarningsError message={error.message} />;
-  return <EarningsView data={data} />;
+  if (error && data === undefined) return <EarningsError message={error.message} onLayout={onLayout} />;
+  return <EarningsView data={data} onLayout={onLayout} />;
 }
 
-export function EarningsError({ message }: { message?: string }) {
+export function EarningsError({ message, onLayout }: { message?: string; onLayout?: OnLayout }) {
   return (
-    <Card>
+    <Card onLayout={onLayout}>
       <SectionTitle>财报速看</SectionTitle>
       <T color="textSecondary">{message || '读取失败'}</T>
     </Card>
@@ -44,13 +46,21 @@ export function EarningsError({ message }: { message?: string }) {
 }
 
 /** 不带取数的那一半，好测。 */
-export function EarningsView({ data, today = todayET() }: { data: Earnings | null | undefined; today?: string | null }) {
+export function EarningsView({
+  data,
+  today = todayET(),
+  onLayout,
+}: {
+  data: Earnings | null | undefined;
+  today?: string | null;
+  onLayout?: OnLayout;
+}) {
   const mode = cardMode(data);
   if (mode === 'hidden' || !data) return null;
   const brief = data.brief;
   const source = secUrl(brief?.urls.exhibit) ?? secUrl(brief?.urls.index);
   return (
-    <Card>
+    <Card onLayout={onLayout}>
       <SectionTitle
         right={
           source ? (
