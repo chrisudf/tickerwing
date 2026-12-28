@@ -298,6 +298,13 @@ base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。PR 构建和别�
 `gradle/actions` 停在 v5：v6 起它的缓存是专有组件，升级要接受 Gradle 的使用条款，没接受，Dependabot 也不再提 v6；手动加新 Action 时用 `git ls-remote https://github.com/<名字> 'refs/tags/<版本>^{}'` 查 commit。
 CI 另跑一步 `npm audit`（只看运行时依赖的高危项，只提醒、不拦合并）。
 
+`package.json` 的 `overrides` 是补漏洞用的：上游还没放宽版本，只能在这里指定。Expo / RN 升级后逐条试着删，`npm audit` 仍为 0 就不用留。
+
+- `react-native-svg` 的 `css-select` → 7：带出 `css-what` 8.1、`domutils` 4.1。只有 `react-native-svg/css` 入口用它，app 没引用，不进安装包。
+- `glob` 10 / 13 → 14，`minimatch` 9 / 10 → 11：jest 和 Expo 的命令行工具在用，不进安装包。
+
+改了 `overrides` 之后 `npm install` 不会替换锁文件里已有的旧条目，要先把那几条从 `package-lock.json` 删掉再装，用 `npm ls` 确认没有 `invalid`。
+
 正式证书的 SHA-256 指纹（打包日志里 "Show signing certificate" 一步会打出来，对得上才是正式密钥签的）：
 
 ```
