@@ -53,6 +53,16 @@ export function verdictLine(row: { verdict_text: string | null; diff: string | n
   return row.diff ? `${row.verdict_text} ${row.diff}` : row.verdict_text;
 }
 
+/** 板块占比：整数就够看，不到 1% 的别显示成 0% */
+export function shareText(share: number): string {
+  return share > 0 && share < 1 ? '占不到 1%' : `占 ${Math.round(share)}%`;
+}
+
+/** '+24.5%' -> '同比 +24.5%'；'转亏'、'亏损收窄' 本身就是和去年比，不再加字 */
+export function yoyText(yoy: string): string {
+  return yoy.includes('%') ? `同比 ${yoy}` : yoy;
+}
+
 /**
  * ISO 时间 -> 'MM-DD HH:MM 美东'。业绩公告的时间按美东说（盘前 / 盘后才有意义）。
  * 写得不对或这台设备没有时区数据就回 null。

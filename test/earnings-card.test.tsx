@@ -63,6 +63,61 @@ const BRIEF: Brief = {
 const UP = { date: '2027-02-24', taken_at: '2026-12-07T17:00:00+00:00', revenue: '$65.20B', eps: '2.88', analysts: 41 };
 const base: Earnings = { ticker: 'NVDA', brief: null, upcoming: null, watching: true, llm: true };
 
+const SEGMENT = {
+  key: 'Agents and Infra',
+  label: '智能体与基础设施',
+  revenue: '$76.80B',
+  revenue_share: 83.2,
+  revenue_yoy: '+24.5%',
+  profit: '$40.56B',
+  profit_share: 88.3,
+  profit_yoy: '+24.0%',
+  margin: '52.8%',
+  margin_change: '-0.2 个百分点',
+};
+const NOTE = '板块没有公开的市场预期，只和去年同期比。';
+
+describe('板块拆分', () => {
+  const show = (rows: (typeof SEGMENT | object)[]) =>
+    render(
+      <EarningsView
+        data={{ ...base, brief: { ...BRIEF, segments: { source: '新闻稿', rows, note: NOTE } as Brief['segments'] } }}
+      />,
+    );
+
+  test('营收、利润各占多少，同比和利润率', async () => {
+    await show([SEGMENT]);
+    expect(screen.getByText('营收和利润来自哪些板块')).toBeTruthy();
+    expect(screen.getByText('营收 $76.80B · 占 83%')).toBeTruthy();
+    expect(screen.getByText('利润 $40.56B · 占 88%')).toBeTruthy();
+    expect(screen.getByText('利润率 52.8%（-0.2 个百分点）')).toBeTruthy();
+    expect(screen.getByText(NOTE)).toBeTruthy();
+    expect(
+      screen.getByLabelText(
+        '智能体与基础设施，营收 $76.80B，占 83%，同比 +24.5%，营业利润 $40.56B，占 88%，同比 +24.0%，利润率 52.8%',
+      ),
+    ).toBeTruthy();
+  });
+
+  test('没给利润：只列营收；亏损的板块不写占比', async () => {
+    const none = { profit: null, profit_share: null, profit_yoy: null, margin: null, margin_change: null };
+    await show([{ ...SEGMENT, ...none, revenue_share: 0.4 }]);
+    expect(screen.getByText('营收来自哪些板块')).toBeTruthy();
+    expect(screen.getByText('营收 $76.80B · 占不到 1%')).toBeTruthy();
+    expect(screen.queryByText(/利润率/)).toBeNull();
+    await show([{ ...SEGMENT, profit: '-$5.00M', profit_share: null, profit_yoy: '转亏' }]);
+    expect(screen.getByText('利润 -$5.00M')).toBeTruthy();
+    expect(screen.getByText('转亏')).toBeTruthy();
+  });
+
+  test('老服务器没有这一项、或者是 null：不画', async () => {
+    await render(<EarningsView data={{ ...base, brief: BRIEF }} />);
+    expect(screen.queryByText(/来自哪些板块/)).toBeNull();
+    await render(<EarningsView data={{ ...base, brief: { ...BRIEF, segments: null } }} />);
+    expect(screen.queryByText(/来自哪些板块/)).toBeNull();
+  });
+});
+
 describe('财报速看卡片', () => {
   test('什么都没有：不画', async () => {
     await render(<EarningsView data={base} />);

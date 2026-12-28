@@ -7,19 +7,22 @@ import { Linking, Pressable, StyleSheet, View } from 'react-native';
 
 import { Card, Divider, SectionTitle, T } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
-import type { Brief, BriefRow, Earnings, EarningsUpcoming } from '@/lib/api';
+import type { Brief, BriefRow, BriefSegment, BriefSegments, Earnings, EarningsUpcoming } from '@/lib/api';
 import {
   cardMode,
   filedLine,
   hasUpcoming,
   provenance,
   secUrl,
+  shareText,
   splitRows,
   upcomingLine,
   verdictColor,
   verdictLine,
+  yoyText,
 } from '@/lib/earnings';
 import { todayET } from '@/lib/feed';
+import { useTheme } from '@/hooks/use-theme';
 import { useEarnings } from '@/lib/queries';
 
 /**
@@ -158,6 +161,8 @@ function BriefBody({ brief }: { brief: Brief }) {
         </T>
       ) : null}
 
+      {brief.segments?.rows.length ? <Segments data={brief.segments} /> : null}
+
       {brief.points.length ? (
         <View style={styles.gapOne}>
           <T variant="small" color="textSecondary">
@@ -225,6 +230,95 @@ function BriefBody({ brief }: { brief: Brief }) {
       </T>
     </>
   );
+}
+
+/** 营收和利润由哪几个板块组成：各占多少、同比多少、利润率。没有预期可比，说明写在最下面 */
+function Segments({ data }: { data: BriefSegments }) {
+  return (
+    <View style={styles.gapTwo}>
+      <View style={styles.between}>
+        <T variant="small" color="textSecondary">
+          {data.rows.some((r) => r.profit) ? '营收和利润来自哪些板块' : '营收来自哪些板块'}
+        </T>
+        <T variant="small" color="textMuted">
+          {data.source}
+        </T>
+      </View>
+      {data.rows.map((s) => (
+        <View key={s.key} style={styles.gapOne} accessible accessibilityLabel={segmentLabel(s)}>
+          <View style={styles.between}>
+            <T variant="bodyBold" style={styles.flex}>
+              {s.label}
+            </T>
+            {s.margin ? (
+              <T variant="small" color="textMuted">
+                利润率 {s.margin}
+                {s.margin_change ? `（${s.margin_change}）` : ''}
+              </T>
+            ) : null}
+          </View>
+          <Share name="营收" value={s.revenue} share={s.revenue_share} yoy={s.revenue_yoy} color="textMuted" />
+          {s.profit ? (
+            <Share name="利润" value={s.profit} share={s.profit_share} yoy={s.profit_yoy} color="accent" />
+          ) : null}
+        </View>
+      ))}
+      <T variant="small" color="textMuted">
+        {data.note}
+      </T>
+    </View>
+  );
+}
+
+function Share({
+  name,
+  value,
+  share,
+  yoy,
+  color,
+}: {
+  name: string;
+  value: string;
+  share: number | null;
+  yoy: string | null;
+  color: 'textMuted' | 'accent';
+}) {
+  const theme = useTheme();
+  return (
+    <View style={styles.gapHalf}>
+      <View style={styles.between}>
+        <T variant="small" color="textSecondary">
+          {name} {value}
+          {share == null ? '' : ` · ${shareText(share)}`}
+        </T>
+        {yoy ? (
+          <T variant="small" color="textSecondary">
+            {yoyText(yoy)}
+          </T>
+        ) : null}
+      </View>
+      {share == null ? null : (
+        <View style={[styles.track, { backgroundColor: theme.backgroundElement }]}>
+          <View style={[styles.fill, { width: `${Math.min(100, share)}%`, backgroundColor: theme[color] }]} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+function segmentLabel(s: BriefSegment): string {
+  return [
+    s.label,
+    `营收 ${s.revenue}`,
+    s.revenue_share == null ? null : shareText(s.revenue_share),
+    s.revenue_yoy ? yoyText(s.revenue_yoy) : null,
+    s.profit ? `营业利润 ${s.profit}` : null,
+    s.profit_share == null ? null : shareText(s.profit_share),
+    s.profit_yoy ? yoyText(s.profit_yoy) : null,
+    s.margin ? `利润率 ${s.margin}` : null,
+  ]
+    .filter(Boolean)
+    .join('，');
 }
 
 function MetricRow({ row }: { row: BriefRow }) {
@@ -315,4 +409,7 @@ const styles = StyleSheet.create({
   // 一行两格：经营数字的名字长短不一，三格会挤
   highlight: { width: '45%', flexGrow: 1, gap: 2 },
   toggle: { alignSelf: 'flex-start' },
+  between: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: Spacing.two },
+  track: { height: 6, borderRadius: 999, overflow: 'hidden' },
+  fill: { height: 6, borderRadius: 999 },
 });
