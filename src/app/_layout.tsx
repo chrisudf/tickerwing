@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
-import { focusManager, QueryClient } from '@tanstack/react-query';
+import { focusManager, QueryClient, useQueryClient } from '@tanstack/react-query';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
@@ -14,7 +14,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { ApiError } from '@/lib/api';
 import { syncPush } from '@/lib/device';
 import { forgetFeedSeen } from '@/lib/unread';
-import { shouldPersistQuery } from '@/lib/queries';
+import { keys, shouldPersistQuery } from '@/lib/queries';
 import { configureNotifications, useNotificationRouting } from '@/lib/push';
 import { SessionProvider, useSession } from '@/lib/session';
 
@@ -106,16 +106,22 @@ function QueryLayer({ children }: { children: ReactNode }) {
 function RootNavigator() {
   const { session, isLoading } = useSession();
   const theme = useTheme();
+  const qc = useQueryClient();
 
   useEffect(() => {
     if (!isLoading) SplashScreen.hideAsync();
   }, [isLoading]);
 
-  // 登录着的时候：点通知跳到对应页面；启动时把这台设备的推送登记对一次账
+  // 登录着的时候：点通知跳到对应页面；启动和登录后把这台设备的推送登记对一次账
   useNotificationRouting(!!session);
   useEffect(() => {
-    if (session) syncPush(session);
-  }, [session]);
+    if (!session) return;
+    // 对完账（可能刚恢复了通知），设置页的「已开启」和登记了几台要重读
+    void syncPush(session).then(() => {
+      void qc.invalidateQueries({ queryKey: keys.thisDevice(session) });
+      void qc.invalidateQueries({ queryKey: keys.notify(session) });
+    });
+  }, [session, qc]);
 
   if (isLoading) return null;
 

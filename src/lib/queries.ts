@@ -42,7 +42,7 @@ import {
   type User,
   type Watchlist,
 } from '@/lib/api';
-import { disablePush, enablePush, registeredToken, syncPush } from '@/lib/device';
+import { disablePush, dismissPushNudge, enablePush, pushNudge, registeredToken, syncPush } from '@/lib/device';
 import { parseSearch, searchTerm, withTicker } from '@/lib/search';
 import { useSession } from '@/lib/session';
 import { noteFeed, unreadIds, useFeedSeen } from '@/lib/unread';
@@ -53,7 +53,7 @@ function useAuthed(): Session {
   return session;
 }
 
-const keys = {
+export const keys = {
   me: (s: Session) => [cacheScope(s), 'me'] as const,
   authConfig: (s: Session) => [cacheScope(s), 'auth-config'] as const,
   watchlist: (s: Session) => [cacheScope(s), 'watchlist'] as const,
@@ -365,6 +365,19 @@ export function useThisDeviceRegistered() {
     queryFn: async () => (await registeredToken()) !== null,
     staleTime: 0,
   });
+}
+
+/** 登录后要不要提醒开通知（见 pushNudge）。键接在 thisDevice 后面：开关通知时一起重读。 */
+export function usePushNudge() {
+  const s = useAuthed();
+  const qc = useQueryClient();
+  const key = [...keys.thisDevice(s), 'nudge'];
+  const nudge = useQuery({ queryKey: key, queryFn: () => pushNudge(s), staleTime: 0 });
+  const dismiss = () => {
+    qc.setQueryData(key, null);
+    void dismissPushNudge(s);
+  };
+  return { nudge: nudge.data ?? null, dismiss };
 }
 
 /** 改通知类别的开关和静音时段：先在界面上改，失败再退回去。 */

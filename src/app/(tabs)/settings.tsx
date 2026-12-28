@@ -158,7 +158,7 @@ export default function SettingsScreen() {
               onPress={async () => {
                 const ok = await confirm({
                   title: '退出登录？',
-                  message: '这台设备不再收到通知；再进来要重新输密码。',
+                  message: '退出后这台设备收不到通知，用同一个账号再登录会自动恢复。再进来要重新输密码。',
                   confirm: '退出',
                   destructive: true,
                 });
