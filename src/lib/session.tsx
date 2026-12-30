@@ -1,7 +1,7 @@
 import { createContext, use, useEffect, useState, type ReactNode } from 'react';
 
 import { ApiError, normalizeServerUrl, publicPost, request, type AuthResult, type Me, type Session } from '@/lib/api';
-import { disablePush, forgetPushToken } from '@/lib/device';
+import { forgetPushToken, leavePush } from '@/lib/device';
 import { serverUrlProblem } from '@/lib/server';
 import { clearSession, loadSession, saveSession } from '@/lib/storage';
 
@@ -34,7 +34,7 @@ type SessionContextValue = {
   forgotPassword: (serverUrl: string, login: string) => Promise<number>;
   /** 用服务器上发的 token 登录：先向服务器验一遍，通过了才存；失败抛 ApiError */
   signInWithToken: (serverUrl: string, token: string) => Promise<void>;
-  /** 退出：摘掉这台设备的推送、让服务器作废这个 token、清本机 */
+  /** 退出：摘掉这台设备的推送（同一个账号再登录会恢复）、让服务器作废这个 token、清本机 */
   signOut: () => Promise<void>;
   /** 只清本机（账号已经在服务器上删掉了，没什么可通知的） */
   forget: () => Promise<void>;
@@ -198,7 +198,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const forget = async () => {
     await clearSession();
-    // 推送的登记记录也清掉：正常退出时 disablePush 已经清过；删号走的是这里
+    // 推送的登记记录也清掉：正常退出时 leavePush 已经清过；删号走的是这里
     await forgetPushToken();
     setSession(null);
   };
@@ -207,7 +207,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (session) {
       // 先把这台设备从账号上摘下来，否则退出后还会收到这个账号的通知；
       // 再让服务器作废这个 token。两步都是尽力而为：没网、token 已失效也照样退出。
-      await disablePush(session).catch(() => {});
+      // 开着通知这件事记在本机，同一个账号再登录进来时恢复。
+      await leavePush(session).catch(() => {});
       await request(session, '/auth/logout', { method: 'POST' }).catch(() => {});
     }
     await forget();

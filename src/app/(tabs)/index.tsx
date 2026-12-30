@@ -14,6 +14,7 @@ import Animated, {
 import Sortable, { useItemContext } from 'react-native-sortables';
 
 import { EmailNudge } from '@/components/email-nudge';
+import { PushNudge } from '@/components/push-nudge';
 import { TabScreen, useTabScreenPadding } from '@/components/screen';
 import { TickerIcon } from '@/components/ticker-icon';
 import { Card, Placeholder, StateBadge, T } from '@/components/ui';
@@ -86,6 +87,7 @@ export default function WatchlistScreen() {
           stale={!!error}
           live={liveLine(shown, !!quotes.data, quotes.dataUpdatedAt, failed, stream)}
         />
+        <PushNudge />
         <EmailNudge />
         {data.rows.length > 1 ? <ViewBar view={view} onChange={setView} /> : null}
         {reorder.error ? (
