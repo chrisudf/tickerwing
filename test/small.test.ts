@@ -84,11 +84,13 @@ describe('点通知跳到哪', () => {
     }
   });
 
-  test('focus 只认 brief；不认识的照常打开页面，不能因此不跳', () => {
-    expect(safeTarget('/ticker/COST', 'brief')).toEqual({
-      pathname: '/ticker/[symbol]',
-      params: { symbol: 'COST', focus: 'brief' },
-    });
+  test('focus 只认那几张卡片；不认识的照常打开页面，不能因此不跳', () => {
+    for (const focus of ['zone', 'alerts', 'tech', 'brief', 'events', 'insider']) {
+      expect(safeTarget('/ticker/COST', focus)).toEqual({
+        pathname: '/ticker/[symbol]',
+        params: { symbol: 'COST', focus },
+      });
+    }
     for (const focus of ['valuation', '', null, undefined, 1, { a: 1 }]) {
       expect(safeTarget('/ticker/COST', focus)).toEqual({ pathname: '/ticker/[symbol]', params: { symbol: 'COST' } });
     }

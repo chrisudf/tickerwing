@@ -16,6 +16,8 @@ import { useRouter, type Href } from 'expo-router';
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
 
+import { focusCard } from '@/lib/scroll-focus';
+
 export type PushAvailability =
   | { ok: true }
   | { ok: false; reason: string };
@@ -131,7 +133,8 @@ export function safeTarget(url: unknown, focus?: unknown): Href | null {
   if (url === '/feed') return '/feed';
   const m = /^\/ticker\/([A-Z.\-]{1,10})$/.exec(url);
   if (!m) return null;
-  const params = focus === 'brief' ? { symbol: m[1], focus } : { symbol: m[1] };
+  const card = focusCard(focus);
+  const params = card ? { symbol: m[1], focus: card } : { symbol: m[1] };
   return { pathname: '/ticker/[symbol]', params };
 }
 

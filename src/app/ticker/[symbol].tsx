@@ -7,6 +7,7 @@ import {
   ScrollView,
   StyleSheet,
   View,
+  type LayoutChangeEvent,
   type ScrollViewInstance,
 } from 'react-native';
 
@@ -51,9 +52,11 @@ import {
   useToggleWatchlist,
 } from '@/lib/queries';
 import { RISK_HELP, riskView } from '@/lib/risk';
-import { useScrollToCard } from '@/lib/scroll-focus';
+import { focusCard, useScrollToCard } from '@/lib/scroll-focus';
 import { stateView } from '@/lib/state';
 import { useQuoteStream } from '@/lib/stream';
+
+type OnLayout = (e: LayoutChangeEvent) => void;
 
 const TIER_COLOR: Record<Tier, ThemeColor> = { urgent: 'urgent', important: 'warn', headline: 'textMuted' };
 
@@ -88,8 +91,8 @@ export default function TickerScreen() {
   const row = useLiveRow(data, ticker);
   const [showTitle, setShowTitle] = useState(false);
   const scrollRef = useRef<ScrollViewInstance>(null);
-  // 点「财报速看」的通知进来：直接滚到那张卡片
-  const brief = useScrollToCard(scrollRef, focus === 'brief');
+  // 点通知、点动态里的一条进来：直接滚到说这件事的那张卡片
+  const jump = useScrollToCard(scrollRef, focusCard(focus));
 
   const close = () => router.replace('/');
   const canGoBack = useCanGoBack();
@@ -129,8 +132,8 @@ export default function TickerScreen() {
             contentContainerStyle={styles.content}
             keyboardShouldPersistTaps="handled"
             scrollEventThrottle={32}
-            onTouchStart={brief.stop}
-            onContentSizeChange={brief.onContentSizeChange}
+            onTouchStart={jump.stop}
+            onContentSizeChange={jump.onContentSizeChange}
             onScroll={(e) => {
               const past = e.nativeEvent.contentOffset.y > TITLE_AFTER_Y;
               if (past !== showTitle) setShowTitle(past);
@@ -141,13 +144,17 @@ export default function TickerScreen() {
             <Quote card={data} row={row ?? data.row} />
             <WatchlistToggle card={data} />
             <PriceChartCard ticker={ticker} zone={data.row.zone} />
-            <ZoneCard card={data} row={row ?? data.row} />
-            <AlertsCard ticker={ticker} close={(row ?? data.row).close} />
-            <TechCard card={data} />
+            <ZoneCard card={data} row={row ?? data.row} onLayout={jump.cardLayout('zone')} />
+            <AlertsCard
+              ticker={ticker}
+              close={(row ?? data.row).close}
+              onLayout={jump.cardLayout('alerts')}
+            />
+            <TechCard card={data} onLayout={jump.cardLayout('tech')} />
             <RiskCard card={data} />
             <ValuationCard card={data} />
             {/* 没有内容（ETF、指数、服务器没开）时这张卡片自己不显示 */}
-            <EarningsCard ticker={ticker} onLayout={brief.onCardLayout} />
+            <EarningsCard ticker={ticker} onLayout={jump.cardLayout('brief')} />
             <Link href={{ pathname: '/financials/[symbol]', params: { symbol: ticker } }} asChild>
               <Pressable accessibilityRole="button" accessibilityLabel={`${ticker} 财务图表`}>
                 <Card style={styles.linkCard}>
@@ -161,8 +168,8 @@ export default function TickerScreen() {
                 </Card>
               </Pressable>
             </Link>
-            <EventsCard card={data} />
-            <InsiderCard card={data} />
+            <EventsCard card={data} onLayout={jump.cardLayout('events')} />
+            <InsiderCard card={data} onLayout={jump.cardLayout('insider')} />
             <OfferingCard card={data} />
             <F13Card ticker={ticker} />
             <VolumeCard card={data} />
@@ -302,7 +309,15 @@ function Quote({ card, row }: { card: CardData; row: LiveRow | CardData['row'] }
  * 价格提醒：这只票涨到 / 跌到某个价时推一条通知。只填一个价，方向按它在现价上面还是下面定。
  * 触发一次就停，想再用点「重新开启」。服务器没有这个功能（老版本）时整块不显示。
  */
-function AlertsCard({ ticker, close }: { ticker: string; close: number | null }) {
+function AlertsCard({
+  ticker,
+  close,
+  onLayout,
+}: {
+  ticker: string;
+  close: number | null;
+  onLayout?: OnLayout;
+}) {
   const theme = useTheme();
   const alerts = useAlerts();
   const notify = useNotify();
@@ -335,7 +350,7 @@ function AlertsCard({ ticker, close }: { ticker: string; close: number | null })
   const error = formError ?? add.error?.message ?? remove.error?.message ?? rearm.error?.message;
 
   return (
-    <Card>
+    <Card onLayout={onLayout}>
       <SectionTitle
         right={
           adding || full ? null : (
@@ -450,7 +465,7 @@ function AlertsCard({ ticker, close }: { ticker: string; close: number | null })
   );
 }
 
-function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
+function ZoneCard({ card, row, onLayout }: { card: CardData; row: CardData['row']; onLayout?: OnLayout }) {
   const theme = useTheme();
   const { default_zone: fallback } = card;
   const zone = row.zone;
@@ -484,7 +499,7 @@ function ZoneCard({ card, row }: { card: CardData; row: CardData['row'] }) {
   ];
 
   return (
-    <Card>
+    <Card onLayout={onLayout}>
       <SectionTitle
         right={
           editing ? null : (
@@ -620,11 +635,11 @@ function Stat({ label, value, color }: { label: string; value: string; color?: T
   );
 }
 
-function TechCard({ card }: { card: CardData }) {
+function TechCard({ card, onLayout }: { card: CardData; onLayout?: OnLayout }) {
   const t = card.tech;
   if (!t) return null;
   return (
-    <Card>
+    <Card onLayout={onLayout}>
       <SectionTitle>位置</SectionTitle>
       <View style={styles.stats}>
         <Stat label="距 20 日线" value={signedPct(t.vs_sma20_pct)} color={changeColor(t.vs_sma20_pct)} />
@@ -784,11 +799,11 @@ function openFiling(e: FilingEvent) {
   if (e.url?.startsWith('https://www.sec.gov/')) Linking.openURL(e.url);
 }
 
-function EventsCard({ card }: { card: CardData }) {
+function EventsCard({ card, onLayout }: { card: CardData; onLayout?: OnLayout }) {
   const theme = useTheme();
   if (!card.row.in_scan) return null;
   return (
-    <Card>
+    <Card onLayout={onLayout}>
       <SectionTitle>近 7 天申报</SectionTitle>
       {card.events_error ? <T color="textSecondary">这次没取到：{card.events_error}</T> : null}
       {!card.events.length && !card.events_error ? <T color="textSecondary">没有。</T> : null}
@@ -815,12 +830,12 @@ function EventsCard({ card }: { card: CardData }) {
   );
 }
 
-export function InsiderCard({ card }: { card: CardData }) {
+export function InsiderCard({ card, onLayout }: { card: CardData; onLayout?: OnLayout }) {
   const ins = card.insider;
   // 公司才有 Form 4；ETF、指数（SEC 的公司表里查不到名字）不给入口
   if (!card.row.name && !ins && !card.insider_error) return null;
   return (
-    <Card>
+    <Card onLayout={onLayout}>
       <SectionTitle
         right={
           <Link href={{ pathname: '/insider/[symbol]', params: { symbol: card.ticker } }} asChild>
