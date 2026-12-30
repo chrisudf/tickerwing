@@ -106,25 +106,33 @@ export async function getPushToken(ask: boolean): Promise<PushToken> {
  * 通知里带的跳转地址。经 Expo 发的在 data.url；Firebase 直发的通知消息被点开时，
  * 有的版本只给一个 JSON 字符串 dataString（expo/expo#28656），两处都看。
  */
-export function notificationUrl(content: { data?: unknown; dataString?: unknown } | undefined): unknown {
+export function notificationLink(content: { data?: unknown; dataString?: unknown } | undefined): {
+  url?: unknown;
+  focus?: unknown;
+} {
   const data = content?.data;
-  if (data && typeof data === 'object' && 'url' in data) return (data as { url: unknown }).url;
+  if (data && typeof data === 'object' && 'url' in data) return data;
   if (typeof content?.dataString === 'string') {
     try {
-      return (JSON.parse(content.dataString) as { url?: unknown })?.url;
+      return (JSON.parse(content.dataString) as object | null) ?? {};
     } catch {
-      return undefined;
+      return {};
     }
   }
-  return undefined;
+  return {};
 }
 
-/** 服务器只会发这两种地址；别的一律不跳。 */
-export function safeTarget(url: unknown): Href | null {
+/**
+ * 服务器只会发这两种地址；别的一律不跳。
+ * 要滚到哪张卡片放在单独的 focus 里，不接在地址后面：装着旧版的手机遇到不认识的地址会完全不跳。
+ */
+export function safeTarget(url: unknown, focus?: unknown): Href | null {
   if (typeof url !== 'string') return null;
   if (url === '/feed') return '/feed';
   const m = /^\/ticker\/([A-Z.\-]{1,10})$/.exec(url);
-  return m ? { pathname: '/ticker/[symbol]', params: { symbol: m[1] } } : null;
+  if (!m) return null;
+  const params = focus === 'brief' ? { symbol: m[1], focus } : { symbol: m[1] };
+  return { pathname: '/ticker/[symbol]', params };
 }
 
 /** 点通知后跳到通知里带的页面。包括「app 没开着，点通知把它拉起来」的那一下。 */
@@ -135,7 +143,8 @@ export function useNotificationRouting(enabled: boolean) {
     let alive = true;
 
     const open = (response: Notifications.NotificationResponse | null) => {
-      const target = safeTarget(notificationUrl(response?.notification.request.content));
+      const { url, focus } = notificationLink(response?.notification.request.content);
+      const target = safeTarget(url, focus);
       if (!target) return;
       router.push(target);
       Notifications.clearLastNotificationResponseAsync().catch(() => {});
