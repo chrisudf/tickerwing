@@ -265,6 +265,23 @@ export type BriefRow = {
   primary?: boolean;
 };
 
+/** 一个业务板块。数字都排好版了；占比（0–100）另给数值，画条用。新闻稿没给利润时 profit 那几项是 null */
+export type BriefSegment = {
+  key: string;
+  label: string;
+  revenue: string;
+  revenue_share: number | null;
+  revenue_yoy: string | null;
+  profit: string | null;
+  /** 有板块亏损时占比没有意义，是 null */
+  profit_share: number | null;
+  profit_yoy: string | null;
+  margin: string | null;
+  margin_change: string | null;
+};
+
+export type BriefSegments = { source: string; rows: BriefSegment[]; note: string };
+
 export type BriefStatus = 'complete' | 'no_llm' | 'no_exhibit' | 'no_text' | 'too_long' | 'failed' | 'processing';
 
 export type Brief = {
@@ -287,6 +304,8 @@ export type Brief = {
   points: { text: string; quote: string }[];
   /** 这家公司最受关注的几个经营数字（分部营收、交付量……） */
   highlights: { label: string; raw: string; unit: string; quote: string }[];
+  /** 营收和利润由哪几个板块组成。没有是 null，老服务器没有这一项 */
+  segments?: BriefSegments | null;
   notes: string[];
   sources: { label: string; raw: string; quote: string }[];
   urls: { index: string | null; exhibit: string | null };
