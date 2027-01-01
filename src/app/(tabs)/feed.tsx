@@ -19,6 +19,7 @@ import {
 } from '@/lib/feed';
 import { scanLine } from '@/lib/format';
 import { useFeed } from '@/lib/queries';
+import { focusCard } from '@/lib/scroll-focus';
 import { useSession } from '@/lib/session';
 import { leaveFeed, noteFeed, useFeedSeen } from '@/lib/unread';
 
@@ -169,8 +170,12 @@ function useTodayET(): string | null {
 
 function FeedRow({ item, fresh }: { item: FeedItem; fresh: boolean }) {
   const theme = useTheme();
+  // 点进去直接滚到说这件事的那张卡片，和点通知一样
+  const focus = focusCard(item.focus);
   return (
-    <Link href={{ pathname: '/ticker/[symbol]', params: { symbol: item.ticker } }} asChild>
+    <Link
+      href={{ pathname: '/ticker/[symbol]', params: { symbol: item.ticker, ...(focus ? { focus } : {}) } }}
+      asChild>
       <Pressable accessibilityRole="button">
         {({ pressed }) => (
           <View style={pressed ? { backgroundColor: theme.backgroundElement } : undefined}>

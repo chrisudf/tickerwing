@@ -232,6 +232,8 @@ export type FeedItem = {
   detail: string | null;
   tier: Tier;
   url: string | null;
+  /** 点开后滚到个股页的哪张卡片；null 是停在顶部，老服务器没有这个字段 */
+  focus?: string | null;
   /** 这件事第一次出现的那份扫描的时间（Unix 秒）。只有带历史的服务器给 */
   ts?: number;
 };
